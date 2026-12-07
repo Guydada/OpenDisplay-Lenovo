@@ -100,6 +100,31 @@ final class LayoutProtectionPolicyTests: XCTestCase {
         XCTAssertEqual(fingerprint(withPhantom), fingerprint(real))
     }
 
+    func testFingerprintAndCaptureIgnoreScreenSharingVirtualDisplay() {
+        let screenSharing = DisplayObservation(
+            recordID: .init(rawValue: "ssvd"), cgDisplayID: 9, isActive: true,
+            transport: .virtual, displayClass: .external, generation: .initial)
+        let real = snap([obs("A", main: true)])
+        let withScreenSharing = snap([obs("A", main: true), screenSharing])
+        XCTAssertEqual(fingerprint(withScreenSharing), fingerprint(real))
+        let captured = LayoutProtectionPolicy.capture(withScreenSharing, at: epoch)
+        XCTAssertEqual(captured.config.snapshot.observations.map(\.recordID.rawValue), ["A"])
+
+        // While Screen Sharing exclusive mode hides physical displays and exposes only the virtual
+        // surface, `decide` must return `.noMatch` rather than fighting Screen Sharing by trying to
+        // restore a protected single-display layout.
+        let laptopProtected = LayoutProtectionPolicy.capture(
+            snap([obs("builtin", main: true, displayClass: .builtIn)]), at: epoch).config
+        let ctx = LayoutProtectionPolicy.Context(
+            now: epoch.addingTimeInterval(10), isEnabled: true,
+            managedOfflineIDs: [.init(rawValue: "builtin")])
+        let eval = LayoutProtectionPolicy.decide(
+            current: snap([screenSharing]), protected: laptopProtected,
+            trigger: .topologyChange, context: ctx,
+            state: .init(generation: .init(1), generationFirstSeenAt: epoch))
+        XCTAssertEqual(eval.decision, .noMatch)
+    }
+
     /// The bug this keys on: a logically disabled display is absent from the enumeration, so keying
     /// on the enumeration alone means the key CHANGES the moment macOS relights it on wake — and
     /// protection looks up a display set it has never seen.

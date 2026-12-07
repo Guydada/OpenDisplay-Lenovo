@@ -59,6 +59,8 @@ If the Lenovo is a secondary display, run `opendisplay-lenovo list` and replace 
 
 **Audio meter stays dark.** Play something audible on the Mac. In **System Settings → Privacy & Security → Screen & System Audio Recording**, check that OpenDisplay has permission. The meter measures playback volume in memory. [Privacy and security](SECURITY.md)
 
+**Monitor switches to HDMI or powers off when Screen Sharing connects or disconnects.** On Apple Silicon Macs over native HDMI, macOS sends HDMI-CEC wake (`Active Source`) and sleep (`Standby`) commands independently of OpenDisplay. On the monitor, set **OSD → Port Settings → Mirrored Power Button → HDMI → Off**. If Screen Sharing blanks the physical HDMI screen, switch the viewer from **High Performance** to **Standard** mode. [HDMI-CEC and Screen Sharing notes](Docs/Compatibility/Lenovo-Y34wz-30.md#hdmi-cec-and-macos-screen-sharing)
+
 <details>
 <summary><strong>Update, uninstall, or switch from upstream OpenDisplay</strong></summary>
 

@@ -125,4 +125,16 @@ final class AudioOutputMatchTests: XCTestCase {
             displays: [ext], names: [rid("ext"): "Dell U2720Q"])
         XCTAssertEqual(match, rid("ext"))
     }
+
+    func testScreenSharingVirtualDisplayDoesNotBreakSingleExternalAudioFallback() {
+        let lenovo = obs("lenovo")
+        let screenSharing = DisplayObservation(
+            recordID: rid("ssvd"), isActive: true,
+            transport: .virtual, displayClass: .external, generation: .initial)
+        let match = AudioOutputDisplayMatcher.match(
+            deviceName: "HDMI", transport: .hdmi,
+            displays: [lenovo, screenSharing],
+            names: [rid("lenovo"): "Y34wz-30", rid("ssvd"): "Screen Sharing Virtual Display"])
+        XCTAssertEqual(match, rid("lenovo"))
+    }
 }

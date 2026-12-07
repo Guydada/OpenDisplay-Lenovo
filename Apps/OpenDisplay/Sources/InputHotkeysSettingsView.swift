@@ -31,7 +31,7 @@ struct InputHotkeySection: View {
     @State private var isAddingBinding = false
 
     private var externalDisplays: [DisplayObservation] {
-        model.displays.filter { $0.displayClass != .builtIn }
+        model.displays.filter(\.isPhysicalExternal)
     }
 
     var body: some View {
@@ -138,7 +138,7 @@ private struct AddInputHotkeySheet: View {
     }
 
     private var externalDisplays: [DisplayObservation] {
-        model.displays.filter { $0.displayClass != .builtIn }
+        model.displays.filter(\.isPhysicalExternal)
     }
 
     private var candidateBinding: KeyBinding { HotkeyDigitChords.binding(forDigit: selectedDigit) }

@@ -9,6 +9,7 @@
 | USB color | A solid red frame lit the strip red. Spectrum showed multiple colors at once. The panel has no verified palette readback. |
 | Motion and audio | A 15-second Marquee test showed a bright band moving across the Ocean palette. Audio meter followed system playback. |
 | Firmware effects | Rainbow was observed over DDC. Some other firmware effects appeared dark or static. Menu-bar effects use USB animation. |
+| HDMI-CEC and Screen Sharing | On Apple Silicon Macs over native HDMI, macOS `corercd` sends `<Image View On>` / `<Active Source>` on wake and `<Standby>` on sleep, and the monitor can loop `RX: <Give Device Vendor ID>` at ~5/sec. Disabling **OSD → Port Settings → Mirrored Power Button → HDMI** stopped input hijacks, standby shutoffs, and the poll loop while keeping KVM switching clean. |
 | Open questions | Physical zone orientation and behavior across sleep or monitor power cycles. |
 
 ## Lighting protocol
@@ -33,3 +34,13 @@ Lenovo Accessories and Display Manager 1.0.13.05 lists model `67B0` and selects 
 The color swatch directly selects any solid RGB color. The palette button recalls built-in and saved six-zone palettes. **Effect** controls motion independently. **Steady** shows the selected colors directly. **Marquee** moves a bright band across the zones and also works with a single color. In Settings, **Custom wave** blends the selected colors around the strip with adjustable cycle length and direction. In **Settings → Displays → Lenovo Legion → Saved palettes**, **Add palette…** opens a name and six color wells. Edit or delete saved palettes there. The previous **My palette** entry migrates into the named library.
 
 **Audio meter** lights successive zones with the volume of audio playing on this Mac. On macOS 14.2 and later, selecting it opens a private Core Audio process tap using System Audio Recording permission. Playback continues on the current output. The app measures Float32 samples in memory, keeps only the latest level and releases capture when the effect stops. In silence the meter fades to dark. If sound is playing but the meter stays quiet, check OpenDisplay in **System Settings → Privacy & Security → Screen & System Audio Recording**. [Apple audio tap documentation](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps)
+
+## HDMI-CEC and macOS Screen Sharing
+
+On Apple Silicon Macs connected over the built-in HDMI port, macOS `WindowServer` (`CoreRCPlugin`) and `corercd` drive HDMI-CEC automatically (`cecEnabled:Y`) even when OpenDisplay is not running.
+
+- **Forced input switches on wake:** When a Screen Sharing connection wakes the display, `corercd` sends `<Image View On>` and `<Active Source>`. With HDMI power mirroring enabled, the Y34wz-30 switches away from USB-C/DisplayPort to HDMI even when monitor Auto-Switch is off and USB-C Priority is on.
+- **Monitor shutoffs on disconnect:** When Screen Sharing disconnects and macOS display sleep (`displaysleep`) triggers, `corercd` transmits `<Standby>`, powering off the monitor even if another computer is active on USB-C.
+- **CEC poll storm:** While active over HDMI with CEC mirroring enabled, the monitor repeatedly sent `RX: <Give Device Vendor ID>` (~5 messages/sec, 514 times in 101 s) in response to macOS's `<Device Vendor ID> 00-10-FA` replies.
+- **Monitor setting fix:** Set **OSD → Port Settings → Mirrored Power Button → HDMI → Off** (or connect via USB-C → DisplayPort 1.4, which carries no CEC pin). Unified log verification after disabling it showed the monitor ignoring `corercd` wake/standby frames, `<Give Device Vendor ID>` dropping to 0, and clean KVM HPD recovery back to `3440×1440`.
+- **Screen Sharing High Performance mode:** High Performance connections create Apple's exclusive `"Screen Sharing Virtual Display"` (`vendorID 0x6161706c`, `productID 0x1234`), which causes `WindowServer` to suppress physical HDMI output (`SLVD exclusive request`) until disconnect. Switch the Screen Sharing client to **Standard** mode if the physical HDMI image must remain live. OpenDisplay classifies this display as virtual, skips EDID/DDC and physical display policies for it, and refuses to bind an identity-conflicting `IOAVService` proxy.

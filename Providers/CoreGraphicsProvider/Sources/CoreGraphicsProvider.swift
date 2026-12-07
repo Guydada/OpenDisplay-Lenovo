@@ -295,11 +295,18 @@ public actor CoreGraphicsProvider: TopologyObserving, DisplayProvider, Lifecycle
     ) -> DisplayObservation {
         let uuid = displayUUID(id)
         let isBuiltin = CGDisplayIsBuiltin(id) != 0
+        let vendor = CGDisplayVendorNumber(id)
+        let model = CGDisplayModelNumber(id)
+        let modeCount = (CGDisplayCopyAllDisplayModes(id, nil) as? [CGDisplayMode])?.count ?? 0
         // Is this macOS's synthetic stand-in for "no displays at all"? It must NOT be mistaken for
         // a surface the user can see, or the always-one-active safety net never fires.
         let isPlaceholder = !isBuiltin && DisplayActivity.isVirtualPlaceholder(
-            vendorNumber: CGDisplayVendorNumber(id), modelNumber: CGDisplayModelNumber(id),
-            modeCount: (CGDisplayCopyAllDisplayModes(id, nil) as? [CGDisplayMode])?.count ?? 0)
+            vendorNumber: vendor, modelNumber: model, modeCount: modeCount)
+        // Screen Sharing's High Performance virtual display IS a visible remote surface (so keep
+        // `displayClass: .external` for the safety net), but uses `.virtual` transport so DDC,
+        // protected layouts, and external-monitor automations ignore it.
+        let isScreenSharing = !isBuiltin && DisplayActivity.isScreenSharingVirtualDisplay(
+            vendorNumber: vendor, modelNumber: model)
         let bounds = CGDisplayBounds(id)
         let mirrorMaster = CGDisplayMirrorsDisplay(id)
         let mirrorSourceID = mirrorMaster != 0
@@ -318,7 +325,7 @@ public actor CoreGraphicsProvider: TopologyObserving, DisplayProvider, Lifecycle
             rotation: rotation(of: id),
             isMain: CGDisplayIsMain(id) != 0,
             mirrorSourceID: mirrorSourceID,
-            transport: isBuiltin ? .internalPanel : (isPlaceholder ? .virtual : .unknown),
+            transport: isBuiltin ? .internalPanel : ((isPlaceholder || isScreenSharing) ? .virtual : .unknown),
             displayClass: isBuiltin ? .builtIn : (isPlaceholder ? .virtual : .external),
             generation: generation,
             observedAt: now

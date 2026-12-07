@@ -56,32 +56,72 @@ public enum DDCServiceMatcher {
         return letters.reduce(0) { ($0 << 5) | (Int($1.value) - 64) }
     }
 
+    /// Normalizes raw Core Graphics / IOKit identity integers: `0` and `0xFFFF_FFFF` (`UInt32.max`)
+    /// both mean "unknown / not reported" on macOS.
+    private static func knownID(_ value: Int?) -> Int? {
+        guard let value, value != 0, value != Int(UInt32.max) else { return nil }
+        return value
+    }
+
+    private static func effectiveVendor(of candidate: Candidate) -> Int? {
+        knownID(candidate.legacyManufacturerID)
+            ?? candidate.manufacturerID.flatMap(vendorNumber(fromPNP:))
+    }
+
     /// Match strength of one candidate: serial (4) dominates product (2) dominates vendor (1), so a
     /// serial match can never be outvoted by the weaker signals — mirroring how EDID identity is
     /// trusted elsewhere (`IdentityScorer`). A field only scores when *both* sides know it and it's
-    /// non-zero (CG reports 0 for unknown; EDID serials of 0 are "not programmed").
+    /// non-zero (CG reports 0 or `0xFFFF_FFFF` for unknown; EDID serials of 0 are "not programmed").
     public static func score(_ candidate: Candidate, against target: Target) -> Int {
         var total = 0
-        let candidateVendor = candidate.legacyManufacturerID
-            ?? candidate.manufacturerID.flatMap(vendorNumber(fromPNP:))
-        if let vendor = candidateVendor, vendor != 0, vendor == target.vendorNumber { total += 1 }
-        if let product = candidate.productID, product != 0, product == target.productNumber { total += 2 }
-        if let serial = candidate.serialNumber, serial != 0, serial == target.serialNumber { total += 4 }
+        if let vendor = effectiveVendor(of: candidate),
+           let targetVendor = knownID(target.vendorNumber),
+           vendor == targetVendor { total += 1 }
+        if let product = knownID(candidate.productID),
+           let targetProduct = knownID(target.productNumber),
+           product == targetProduct { total += 2 }
+        if let serial = knownID(candidate.serialNumber),
+           let targetSerial = knownID(target.serialNumber),
+           serial == targetSerial { total += 4 }
         return total
     }
 
-    /// Picks the candidate index to bind. Highest positive score wins; when nothing scores (no
-    /// attributes anywhere, or a genuinely foreign display) or the best score is tied — e.g. two
-    /// *identical* monitors with unprogrammed serials — prefer `fallbackIndex` (the order-based
-    /// guess) if it's among the tied best, else the first best. Always returns a valid index into
-    /// a non-empty array; nil only when `candidates` is empty.
+    /// True when both sides positively report vendor or product and disagree. A candidate that
+    /// explicitly belongs to a different physical monitor must never be chosen by order fallback
+    /// (for example, a virtual display hijacking a disconnected monitor's leftover IOKit proxy).
+    private static func conflicts(_ candidate: Candidate, with target: Target) -> Bool {
+        if let vendor = effectiveVendor(of: candidate),
+           let targetVendor = knownID(target.vendorNumber),
+           vendor != targetVendor {
+            return true
+        }
+        if let product = knownID(candidate.productID),
+           let targetProduct = knownID(target.productNumber),
+           product != targetProduct {
+            return true
+        }
+        return false
+    }
+
+    /// Picks the candidate index to bind. Highest positive score wins; when the best score is tied
+    /// — e.g. two *identical* monitors with unprogrammed serials — prefer `fallbackIndex` (the
+    /// order-based guess) if it's among the tied best, else the first best. When nothing scores,
+    /// fall back by order ONLY among candidates whose identity does not conflict with `target`
+    /// (attribute-less panels/adapters, or a target without EDID ids); return nil if every
+    /// candidate positively identifies a different monitor.
     public static func bestIndex(of candidates: [Candidate?], against target: Target,
                                  fallbackIndex: Int) -> Int? {
         guard !candidates.isEmpty else { return nil }
         let clampedFallback = min(max(fallbackIndex, 0), candidates.count - 1)
         let scores = candidates.map { $0.map { score($0, against: target) } ?? 0 }
-        guard let best = scores.max(), best > 0 else { return clampedFallback }
-        let winners = scores.indices.filter { scores[$0] == best }
-        return winners.contains(clampedFallback) ? clampedFallback : winners[0]
+        if let best = scores.max(), best > 0 {
+            let winners = scores.indices.filter { scores[$0] == best }
+            return winners.contains(clampedFallback) ? clampedFallback : winners[0]
+        }
+        let eligible = candidates.indices.filter { index in
+            candidates[index].map { !conflicts($0, with: target) } ?? true
+        }
+        guard !eligible.isEmpty else { return nil }
+        return eligible.contains(clampedFallback) ? clampedFallback : eligible[0]
     }
 }

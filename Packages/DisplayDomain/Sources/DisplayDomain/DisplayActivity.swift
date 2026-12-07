@@ -23,6 +23,12 @@ public enum DisplayActivity {
     /// `CGDisplayModelNumber` for the same: the four bytes spell "virt".
     public static let placeholderModel: UInt32 = 0x7669_7274
 
+    /// `CGDisplayVendorNumber` for macOS Screen Sharing's High Performance virtual display: the
+    /// four bytes spell "aapl" (distinct from real Apple hardware EDID vendor `"APP"` = `0x0610`).
+    public static let screenSharingVendor: UInt32 = 0x6161_706C
+    /// `CGDisplayModelNumber` for macOS Screen Sharing's virtual display (`SLVirtualDisplayProductID`).
+    public static let screenSharingModel: UInt32 = 0x1234
+
     /// Whether a display is the **phantom** macOS synthesizes to keep the window server alive when
     /// every real display has gone — e.g. the last external is unplugged while the built-in is
     /// logically disabled.
@@ -35,5 +41,23 @@ public enum DisplayActivity {
     public static func isVirtualPlaceholder(vendorNumber: UInt32, modelNumber: UInt32,
                                             modeCount: Int) -> Bool {
         (vendorNumber == placeholderVendor && modelNumber == placeholderModel) || modeCount == 1
+    }
+
+    /// Whether a display is macOS Screen Sharing's High Performance virtual display
+    /// (`SLVirtualDisplay`). Unlike the headless phantom above, a remote operator *is* viewing this
+    /// surface (so the always-one-active safety net must not panic and restore physical displays
+    /// against Screen Sharing's exclusive mode), yet it has no physical cable or DDC/CI channel and
+    /// must never bind to a disconnected monitor's I2C proxy or trigger external-monitor policies.
+    public static func isScreenSharingVirtualDisplay(vendorNumber: UInt32,
+                                                     modelNumber: UInt32) -> Bool {
+        vendorNumber == screenSharingVendor && modelNumber == screenSharingModel
+    }
+
+    /// Whether a display is any macOS-synthesized virtual display (headless phantom or Screen
+    /// Sharing virtual display) with no physical panel or DDC/CI bus behind it.
+    public static func isVirtualDisplay(vendorNumber: UInt32, modelNumber: UInt32,
+                                        modeCount: Int) -> Bool {
+        isVirtualPlaceholder(vendorNumber: vendorNumber, modelNumber: modelNumber, modeCount: modeCount)
+            || isScreenSharingVirtualDisplay(vendorNumber: vendorNumber, modelNumber: modelNumber)
     }
 }

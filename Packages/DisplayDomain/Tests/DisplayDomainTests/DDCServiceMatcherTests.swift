@@ -87,4 +87,67 @@ final class DDCServiceMatcherTests: XCTestCase {
         ]
         XCTAssertEqual(Matcher.bestIndex(of: candidates, against: target, fallbackIndex: 0), 1)
     }
+
+    func testBestIndexRefusesConflictingProxyForVirtualDisplay() {
+        // Regression: during High Performance Screen Sharing, the disconnected Lenovo Y34wz-30's
+        // DCPAVServiceProxy remained in IOKit while Core Graphics only listed Screen Sharing
+        // Virtual Display ("aapl" / 0x1234). Falling back to index 0 hijacked the Lenovo's I2C bus.
+        let screenSharing = Matcher.Target(
+            vendorNumber: 0x6161_706C, productNumber: 0x1234, serialNumber: 0x6D76_7300)
+        let lenovoProxy: [Matcher.Candidate?] = [
+            .init(legacyManufacturerID: 0x30AE, manufacturerID: "LEN",
+                  productID: 0x67B0, serialNumber: 808_597_042),
+        ]
+        XCTAssertNil(Matcher.bestIndex(of: lenovoProxy, against: screenSharing, fallbackIndex: 0))
+    }
+
+    func testBestIndexFallsBackOnlyToUnidentifiedCandidatesWhenAnotherConflicts() {
+        let dell = Matcher.Target(vendorNumber: 0x10AC, productNumber: 0x2002, serialNumber: 0)
+        let candidates: [Matcher.Candidate?] = [
+            .init(legacyManufacturerID: 0x30AE, productID: 0x67B0),  // explicitly Lenovo
+            nil,                                                      // stripped/unidentified adapter
+        ]
+        XCTAssertEqual(Matcher.bestIndex(of: candidates, against: dell, fallbackIndex: 0), 1)
+    }
+
+    func testBestIndexRefusesPNPOnlyConflictingCandidate() {
+        let dell = Matcher.Target(vendorNumber: 0x10AC, productNumber: 0x2002, serialNumber: 0)
+        let candidates: [Matcher.Candidate?] = [.init(manufacturerID: "LEN")]
+        XCTAssertNil(Matcher.bestIndex(of: candidates, against: dell, fallbackIndex: 0))
+    }
+
+    func testBestIndexAllowsFallbackWhenTargetHasNoIdentity() {
+        let unknownTarget = Matcher.Target(vendorNumber: 0, productNumber: 0, serialNumber: 0)
+        let candidates: [Matcher.Candidate?] = [
+            .init(legacyManufacturerID: 0x30AE, productID: 0x67B0),
+        ]
+        XCTAssertEqual(Matcher.bestIndex(of: candidates, against: unknownTarget, fallbackIndex: 0), 0)
+    }
+
+    func testBestIndexTreatsUInt32MaxSentinelAsUnknownAndDoesNotFalseConflict() {
+        let sentinel = Int(UInt32.max)
+        let unknownTarget = Matcher.Target(vendorNumber: sentinel, productNumber: sentinel, serialNumber: sentinel)
+        let candidates: [Matcher.Candidate?] = [
+            .init(legacyManufacturerID: 0x30AE, productID: 0x67B0, serialNumber: 808_597_042),
+        ]
+        XCTAssertEqual(Matcher.score(candidates[0]!, against: unknownTarget), 0)
+        XCTAssertEqual(Matcher.bestIndex(of: candidates, against: unknownTarget, fallbackIndex: 0), 0)
+    }
+
+    func testZeroLegacyVendorFallsBackToPNPForScoringAndConflict() {
+        let lenovoTarget = Matcher.Target(vendorNumber: 0x30AE, productNumber: 0, serialNumber: 0)
+        let dellTarget = Matcher.Target(vendorNumber: 0x10AC, productNumber: 0, serialNumber: 0)
+        let lenovoZeroLegacy = Matcher.Candidate(legacyManufacturerID: 0, manufacturerID: "LEN")
+        XCTAssertEqual(Matcher.score(lenovoZeroLegacy, against: lenovoTarget), 1)
+        XCTAssertNil(Matcher.bestIndex(of: [lenovoZeroLegacy], against: dellTarget, fallbackIndex: 0))
+    }
+
+    func testBestIndexHandlesProductOnlyConflictAllZeroCandidateAndMalformedPNP() {
+        let target = Matcher.Target(vendorNumber: 0, productNumber: 0x2002, serialNumber: 0)
+        XCTAssertNil(Matcher.bestIndex(of: [.init(productID: 0x67B0)], against: target, fallbackIndex: 0))
+        let allZero = Matcher.Candidate(legacyManufacturerID: 0, manufacturerID: nil, productID: 0, serialNumber: 0)
+        XCTAssertEqual(Matcher.bestIndex(of: [allZero], against: target, fallbackIndex: 0), 0)
+        let malformed = Matcher.Candidate(manufacturerID: "1234")
+        XCTAssertEqual(Matcher.bestIndex(of: [malformed], against: target, fallbackIndex: 0), 0)
+    }
 }

@@ -76,4 +76,24 @@ final class NotificationPolicyTests: XCTestCase {
             .init(title: "Display disconnected", body: "Mon B"),
         ])
     }
+
+    func testVirtualDisplaysDoNotTriggerExternalNotifications() {
+        let phantom = DisplayObservation(
+            recordID: .init(rawValue: "phantom"), isActive: true,
+            transport: .virtual, displayClass: .virtual, generation: .initial)
+        let screenSharing = DisplayObservation(
+            recordID: .init(rawValue: "ssvd"), isActive: true,
+            transport: .virtual, displayClass: .external, generation: .initial)
+        let labels = names(["phantom": "Phantom", "ssvd": "Screen Sharing Virtual Display"])
+        let onArrival = NotificationPolicy.notifications(
+            prior: [obs("A", builtIn: true)],
+            current: [obs("A", builtIn: true), phantom, screenSharing],
+            names: labels, enabled: true)
+        XCTAssertTrue(onArrival.isEmpty)
+        let onDeparture = NotificationPolicy.notifications(
+            prior: [obs("A", builtIn: true), phantom, screenSharing],
+            current: [obs("A", builtIn: true)],
+            names: labels, enabled: true)
+        XCTAssertTrue(onDeparture.isEmpty)
+    }
 }

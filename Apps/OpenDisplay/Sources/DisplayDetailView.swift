@@ -35,7 +35,7 @@ struct DisplayDetailView: View {
                 }
                 ResolutionCard(display: display)
                 AppearanceCard(display: display)
-                if display.displayClass != .builtIn { ControlsCard(display: display) }
+                if display.isPhysicalExternal { ControlsCard(display: display) }
                 #if !PUBLIC_API_ONLY
                 if display.isActive, let cgID = display.cgDisplayID, ExternalDisplayDDC.isLenovoY34wz(cgID) {
                     LenovoMonitorCard(display: display).id(display.recordID)
@@ -60,7 +60,7 @@ struct DisplayDetailView: View {
             model.retryDDCDiscoveryIfDead(for: display)
             await model.refreshBrightness(for: display)
             await model.refreshColorProfile(for: display)
-            if display.displayClass != .builtIn {
+            if display.isPhysicalExternal {
                 await model.refreshHardwareControls(for: display)
                 await model.refreshColorPreset(for: display)
                 await model.refreshInputSource(for: display)
@@ -263,7 +263,7 @@ private struct AppearanceCard: View {
                     Text("\(model.currentRotation(for: display))°").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }
-            if display.displayClass != .builtIn {
+            if display.isPhysicalExternal {
                 ODDivider()
                 ODRow("Colour mode") {
                     // Offer only the preset codes the panel advertises (VCP 0x14 is a non-continuous

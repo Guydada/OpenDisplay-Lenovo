@@ -238,7 +238,7 @@ public enum LayoutProtectionPolicy {
     }
 
     private static func realDisplays(of snapshot: TopologySnapshot) -> [DisplayObservation] {
-        snapshot.observations.filter { $0.displayClass != .virtual }
+        snapshot.observations.filter { !$0.isVirtual }
     }
 
     // MARK: - Decision

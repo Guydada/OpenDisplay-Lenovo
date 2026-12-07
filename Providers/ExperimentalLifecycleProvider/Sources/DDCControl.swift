@@ -149,10 +149,10 @@ public actor ExternalDisplayDDC {
         if busWaiters.isEmpty { busLocked = false } else { busWaiters.removeFirst().resume() }
     }
 
-    /// Binds to the external display's IOAVService, or fails if the display is the built-in, has no
-    /// AV service, or the SPI is unavailable.
+    /// Binds to the external display's IOAVService, or fails if the display is built-in, virtual,
+    /// has no matching AV service, or the SPI is unavailable.
     public init?(displayID: CGDirectDisplayID) {
-        guard CGDisplayIsBuiltin(displayID) == 0 else { return nil }
+        guard CGDisplayIsBuiltin(displayID) == 0, !Self.isVirtual(displayID) else { return nil }
         guard let iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW),
               let createPtr = dlsym(iokit, "IOAVServiceCreateWithService"),
               let writePtr = dlsym(iokit, "IOAVServiceWriteI2C"),
@@ -433,15 +433,19 @@ public actor ExternalDisplayDDC {
         }
         guard !externals.isEmpty else { return nil }
 
+        func normalized(_ raw: UInt32) -> Int { raw == 0xFFFF_FFFF ? 0 : Int(raw) }
         let target = DDCServiceMatcher.Target(
-            vendorNumber: Int(CGDisplayVendorNumber(displayID)),
-            productNumber: Int(CGDisplayModelNumber(displayID)),
-            serialNumber: Int(CGDisplaySerialNumber(displayID)))
+            vendorNumber: normalized(CGDisplayVendorNumber(displayID)),
+            productNumber: normalized(CGDisplayModelNumber(displayID)),
+            serialNumber: normalized(CGDisplaySerialNumber(displayID)))
         let orderIndex = externalDisplayIDs().firstIndex(of: displayID) ?? 0
-        let index = DDCServiceMatcher.bestIndex(of: candidates, against: target,
-                                                fallbackIndex: orderIndex) ?? 0
+        guard let index = DDCServiceMatcher.bestIndex(of: candidates, against: target,
+                                                      fallbackIndex: orderIndex) else {
+            for candidate in externals { IOObjectRelease(candidate) }
+            return nil
+        }
         let chosen = externals[index]
-        for candidate in externals where candidate != chosen { IOObjectRelease(candidate) }
+        for (i, candidate) in externals.enumerated() where i != index { IOObjectRelease(candidate) }
         // Require both vendor and product from the proxy itself for model-specific writes.
         let modelIdentity = DDCServiceMatcher.Target(
             vendorNumber: lenovoVendor, productNumber: legionY34wzProduct, serialNumber: 0)
@@ -466,11 +470,19 @@ public actor ExternalDisplayDDC {
             serialNumber: product["SerialNumber"] as? Int)
     }
 
+    private static func isVirtual(_ displayID: CGDirectDisplayID) -> Bool {
+        let modeCount = (CGDisplayCopyAllDisplayModes(displayID, nil) as? [CGDisplayMode])?.count ?? 0
+        return DisplayActivity.isVirtualDisplay(
+            vendorNumber: CGDisplayVendorNumber(displayID),
+            modelNumber: CGDisplayModelNumber(displayID),
+            modeCount: modeCount)
+    }
+
     private static func externalDisplayIDs() -> [CGDirectDisplayID] {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var count: UInt32 = 0
         CGGetOnlineDisplayList(16, &ids, &count)
-        return ids.prefix(Int(count)).filter { CGDisplayIsBuiltin($0) == 0 }.sorted()
+        return ids.prefix(Int(count)).filter { CGDisplayIsBuiltin($0) == 0 && !isVirtual($0) }.sorted()
     }
 }
 #endif

@@ -393,4 +393,36 @@ final class WakeConvergencePolicyTests: XCTestCase {
         XCTAssertEqual(entry.status, "attempted")
         XCTAssertEqual(entry.targets, [])
     }
+
+    // MARK: - Screen Sharing virtual display
+
+    func testScreenSharingVirtualDisplaySatisfiesSafetyNetWithoutCoveringOfflineReassert() {
+        let screenSharing = DisplayObservation(
+            recordID: .init(rawValue: "ssvd"), cgDisplayID: 9, isActive: true,
+            transport: .virtual, displayClass: .external, generation: .initial)
+        // High Performance Screen Sharing replaces physical displays with a virtual surface the
+        // remote operator IS seeing: safety net must stay satisfied rather than restoring built-in.
+        XCTAssertEqual(
+            WakeConvergencePolicy.surfaceDecision(
+                context([screenSharing], offline: [offline("builtin")])),
+            .satisfied)
+        // Yet a transient virtual display must not count as a real covering monitor that lets
+        // wake convergence switch a relit built-in panel back off.
+        let intent = WakeConvergencePolicy.offlineIntent(
+            context([obs("builtin", displayClass: .builtIn), screenSharing],
+                    offline: [offline("builtin")], wokeSecondsAgo: 2))
+        XCTAssertTrue(intent.reassert.isEmpty)
+        XCTAssertNotNil(intent.recheckAfter)
+    }
+
+    func testInactiveScreenSharingVirtualDisplayDoesNotStallRecovery() {
+        let inactiveScreenSharing = DisplayObservation(
+            recordID: .init(rawValue: "ssvd"), cgDisplayID: 9, isActive: false,
+            transport: .virtual, displayClass: .external, generation: .initial)
+        // Outside a wake window, an inactive virtual display is not a physical panel finishing link
+        // training — the safety net restores immediately instead of waiting.
+        let decision = WakeConvergencePolicy.surfaceDecision(
+            context([inactiveScreenSharing], offline: [offline("builtin")], darkForSeconds: 1))
+        XCTAssertEqual(decision, .restore(offline("builtin")))
+    }
 }

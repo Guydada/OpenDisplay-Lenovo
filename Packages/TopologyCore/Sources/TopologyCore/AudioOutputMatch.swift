@@ -35,8 +35,8 @@ public enum AudioOutputDisplayMatcher {
         // aggregate devices, etc. are never a display → pass through so macOS adjusts them natively.
         guard transport == .hdmi || transport == .displayPort else { return nil }
 
-        // Audio can only be coming through an active, non-built-in panel.
-        let candidates = displays.filter { $0.isActive && $0.displayClass != .builtIn }
+        // Audio can only be coming through an active physical external panel.
+        let candidates = displays.filter { $0.isActive && $0.isPhysicalExternal }
         guard !candidates.isEmpty else { return nil }
 
         let needle = normalize(deviceName)

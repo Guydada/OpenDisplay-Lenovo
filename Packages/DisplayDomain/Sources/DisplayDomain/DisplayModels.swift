@@ -140,6 +140,14 @@ public struct DisplayObservation: Hashable, Sendable, Codable {
 
     /// `true` when this display is mirroring another endpoint.
     public var isMirrored: Bool { mirrorSourceID != nil }
+
+    /// `true` when this observation has no physical monitor behind it (either macOS's headless
+    /// placeholder or a virtual transport such as Screen Sharing's High Performance display).
+    public var isVirtual: Bool { displayClass == .virtual || transport == .virtual }
+
+    /// `true` when this observation represents a real physical external display (neither built-in
+    /// nor virtual). Gates DDC/CI binding, input hotkeys, and external-monitor automations.
+    public var isPhysicalExternal: Bool { displayClass != .builtIn && !isVirtual }
 }
 
 /// The persistent record that user intent (alias, tags, pairing, policies) attaches to. It is

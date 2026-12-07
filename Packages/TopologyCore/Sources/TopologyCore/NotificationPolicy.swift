@@ -29,8 +29,8 @@ public enum NotificationPolicy {
         guard enabled else { return [] }
         func name(_ id: DisplayRecordID) -> String { names[id] ?? "A display" }
 
-        let priorExternals = Set(prior.filter { $0.displayClass != .builtIn }.map(\.recordID))
-        let currentExternals = Set(current.filter { $0.displayClass != .builtIn }.map(\.recordID))
+        let priorExternals = Set(prior.filter(\.isPhysicalExternal).map(\.recordID))
+        let currentExternals = Set(current.filter(\.isPhysicalExternal).map(\.recordID))
 
         var result: [DisplayNotification] = []
         // Connected: external present now, absent before — in a stable order.

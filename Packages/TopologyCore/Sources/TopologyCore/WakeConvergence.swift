@@ -193,7 +193,7 @@ public enum WakeConvergencePolicy {
     private static func isDisplayOnItsWayBack(_ context: Context) -> Bool {
         let owned = Set(context.managedOffline.map(\.recordID))
         let realDisplayStillEnumerated = context.observations.contains {
-            $0.displayClass != .virtual && !owned.contains($0.recordID)
+            !$0.isVirtual && !owned.contains($0.recordID)
         }
         return realDisplayStillEnumerated || isWakingUp(context)
     }
@@ -291,11 +291,14 @@ public enum WakeConvergencePolicy {
         return OfflineIntent(reassert: owed)
     }
 
-    /// Whether a lit display the ledger doesn't own is present — the screen that stays on once every
-    /// owed "off" has been applied.
+    /// Whether a lit real display the ledger doesn't own is present — the screen that stays on once
+    /// every owed "off" has been applied. Transient virtual displays (e.g. Screen Sharing) never
+    /// count as covering a physical panel we might turn off.
     private static func hasCoveringSurface(_ context: Context) -> Bool {
         let owned = Set(context.managedOffline.map(\.recordID))
-        return visibleSurfaces(in: context.observations).contains { !owned.contains($0.recordID) }
+        return visibleSurfaces(in: context.observations).contains {
+            !owned.contains($0.recordID) && !$0.isVirtual
+        }
     }
 
     // MARK: - Audit trail

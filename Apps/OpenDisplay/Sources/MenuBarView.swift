@@ -185,7 +185,7 @@ private struct DisplayCard: View {
         }
         .onAppear { Task { await model.refreshBrightness(for: display) } }
         .task(id: isExpanded) {
-            guard isExpanded, display.displayClass != .builtIn, !probedHardware else { return }
+            guard isExpanded, display.isPhysicalExternal, !probedHardware else { return }
             await model.refreshHardwareControls(for: display)
             probedHardware = true
         }

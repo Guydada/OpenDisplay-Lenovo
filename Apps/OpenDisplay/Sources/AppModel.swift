@@ -1038,7 +1038,7 @@ final class AppModel: ObservableObject {
         guard let cgID = observation.cgDisplayID else { return [] }
         var info: [(String, String)] = [
             ("Name", displayName(for: observation)),
-            ("Type", observation.displayClass == .builtIn ? "Built-in" : "External"),
+            ("Type", observation.displayClass == .builtIn ? "Built-in" : (observation.isVirtual ? "Virtual" : "External")),
         ]
         let vendor = CGDisplayVendorNumber(cgID)
         let model = CGDisplayModelNumber(cgID)
@@ -1281,7 +1281,7 @@ final class AppModel: ObservableObject {
             brightnessMethod[id] = .native
             return
         }
-        if observation.displayClass != .builtIn, let controller = await ddcController(for: observation) {
+        if observation.isPhysicalExternal, let controller = await ddcController(for: observation) {
             // The probe tracker keeps a DDC-less external from paying the full retried read
             // (~0.7s) on every refresh before falling back to gamma — after a couple of failures
             // it goes straight to software, rechecking hardware only occasionally. The controller
@@ -1348,7 +1348,7 @@ final class AppModel: ObservableObject {
         #if PUBLIC_API_ONLY
         let method = BrightnessMethod.software
         #else
-        let method = brightnessMethod[id] ?? (observation.displayClass == .builtIn ? .native : .hardware)
+        let method = brightnessMethod[id] ?? (observation.displayClass == .builtIn ? .native : (observation.isVirtual ? .software : .hardware))
         #endif
         switch method {
         case .native:
@@ -1509,7 +1509,7 @@ final class AppModel: ObservableObject {
         #if PUBLIC_API_ONLY
         let method = BrightnessMethod.software
         #else
-        let method = brightnessMethod[id] ?? (observation.displayClass == .builtIn ? .native : .hardware)
+        let method = brightnessMethod[id] ?? (observation.displayClass == .builtIn ? .native : (observation.isVirtual ? .software : .hardware))
         #endif
         switch method {
         case .native:
@@ -1620,6 +1620,7 @@ final class AppModel: ObservableObject {
     /// is dropped and rebuilt through the same single-flight builder, so this is also the point where
     /// every new drain picks up a fresh binding.
     private func ddcController(for observation: DisplayObservation) async -> ExternalDisplayDDC? {
+        guard observation.isPhysicalExternal else { return nil }
         let id = observation.recordID
         if let existing = ddc[id] {
             // `isBound` is a synchronous registry query; only the failure count needs the hop.
@@ -1876,7 +1877,7 @@ final class AppModel: ObservableObject {
     /// lost by not calling this is hiding genuinely-unsupported controls.
     func refreshCapabilities(for observation: DisplayObservation) async {
         #if !PUBLIC_API_ONLY
-        guard observation.displayClass != .builtIn, ddcCapabilities[observation.recordID] == nil,
+        guard observation.isPhysicalExternal, ddcCapabilities[observation.recordID] == nil,
               let controller = await ddcController(for: observation),
               let raw = await controller.readCapabilitiesString(),
               let caps = DDCCapabilities.parse(raw) else { return }
@@ -1893,7 +1894,7 @@ final class AppModel: ObservableObject {
     /// is now an explicit, diagnostic-only path (CLI `ddc … caps`). See `refreshCapabilities`.
     func refreshHardwareControls(for observation: DisplayObservation) async {
         #if !PUBLIC_API_ONLY
-        guard observation.displayClass != .builtIn, let controller = await ddcController(for: observation) else { return }
+        guard observation.isPhysicalExternal, let controller = await ddcController(for: observation) else { return }
         let id = observation.recordID
         for control in HardwareControl.allCases {
             let vcp = control.vcp
@@ -1917,7 +1918,7 @@ final class AppModel: ObservableObject {
     func setHardwareControl(_ control: HardwareControl, _ value: Float,
                             for observation: DisplayObservation, isGroupSync: Bool = false) {
         #if !PUBLIC_API_ONLY
-        guard observation.displayClass != .builtIn else { return }
+        guard observation.isPhysicalExternal else { return }
         let id = observation.recordID
         let key = DDCControlKey(id: id, vcp: control.vcp)
         ddcControlLevel[id, default: [:]][control.vcp] = value
@@ -1971,7 +1972,7 @@ final class AppModel: ObservableObject {
         let vcp = ExternalDisplayDDC.Feature.inputSource.rawValue
         // Controller before admitProbe — admitProbe spends the periodic recheck token (see
         // refreshBrightness), so it must only run when a probe can actually happen.
-        guard observation.displayClass != .builtIn,
+        guard observation.isPhysicalExternal,
               let controller = await ddcController(for: observation),
               ddcProbe[id, default: DDCProbeTracker()].admitProbe(vcp) else { return }
         guard let reading = await controller.read(vcp: vcp) else {
@@ -1988,7 +1989,7 @@ final class AppModel: ObservableObject {
     /// settle the panel on the last choice and can't reorder on the shared I2C bus.
     func setInputSource(_ code: Int, for observation: DisplayObservation) {
         #if !PUBLIC_API_ONLY
-        guard observation.displayClass != .builtIn else { return }
+        guard observation.isPhysicalExternal else { return }
         let id = observation.recordID
         inputSource[id] = code
         inputSourceTarget[id] = code
@@ -2081,7 +2082,7 @@ final class AppModel: ObservableObject {
     /// power command doesn't alter the logical arrangement.
     func setPowerMode(_ mode: DDCPowerMode, for observation: DisplayObservation) {
         #if !PUBLIC_API_ONLY
-        guard observation.displayClass != .builtIn else { return }
+        guard observation.isPhysicalExternal else { return }
         Task { [weak self] in
             guard let controller = await self?.ddcController(for: observation) else { return }
             await controller.write(.power, mode.vcpValue)
@@ -2236,7 +2237,7 @@ final class AppModel: ObservableObject {
         let id = observation.recordID
         let vcp = ExternalDisplayDDC.Feature.colorPreset.rawValue
         // Controller before admitProbe — see refreshInputSource.
-        guard observation.displayClass != .builtIn,
+        guard observation.isPhysicalExternal,
               let controller = await ddcController(for: observation),
               ddcProbe[id, default: DDCProbeTracker()].admitProbe(vcp) else { return }
         guard let reading = await controller.read(vcp: vcp) else {
@@ -2254,7 +2255,7 @@ final class AppModel: ObservableObject {
     /// Coalesced per display (like input source) so rapid taps settle on the last choice in order.
     func setColorPreset(_ code: Int, for observation: DisplayObservation) {
         #if !PUBLIC_API_ONLY
-        guard observation.displayClass != .builtIn else { return }
+        guard observation.isPhysicalExternal else { return }
         let id = observation.recordID
         // A user-picked preset during an adaptive evening is adopted for the rest of the phase
         // (one-night adoption) — the policy stops issuing preset writes until the next transition.
@@ -2281,7 +2282,7 @@ final class AppModel: ObservableObject {
     /// External displays only — the built-in has no DDC.
     func resetToDefaults(for observation: DisplayObservation) async {
         #if !PUBLIC_API_ONLY
-        guard observation.displayClass != .builtIn, let cgID = observation.cgDisplayID,
+        guard observation.isPhysicalExternal, let cgID = observation.cgDisplayID,
               let controller = await ddcController(for: observation) else { return }
         let id = observation.recordID
         ddcTarget[id] = nil
@@ -2357,7 +2358,7 @@ final class AppModel: ObservableObject {
         let anyModeOn = settings.adaptiveBrightnessSyncEnabled || settings.adaptiveWarmthEnabled
             || settings.clockScheduleEnabled || settings.adaptiveLocationModeEnabled
         let wantRunning = anyModeOn && sessionGate.permitsAutomaticDisplayActions
-            && displays.contains { $0.isActive && $0.displayClass != .builtIn }
+            && displays.contains { $0.isActive && $0.isPhysicalExternal }
         if wantRunning {
             guard adaptiveLoop == nil else { return }
             adaptiveLoop = Task { [weak self] in
@@ -2427,7 +2428,7 @@ final class AppModel: ObservableObject {
             nightShiftActive = await Task.detached(priority: .utility) { reader.isActive() }.value
         }
 
-        for observation in displays where observation.displayClass != .builtIn && observation.isActive {
+        for observation in displays where observation.isPhysicalExternal && observation.isActive {
             guard let cgID = observation.cgDisplayID else { continue }
             let id = observation.recordID
             // Resolve capabilities lazily, once — the caches are sticky and pruned on disconnect.
@@ -2582,7 +2583,7 @@ final class AppModel: ObservableObject {
     /// One-line adaptive status for the display detail card, or nil when adaptive isn't acting on
     /// this display (built-in, features off, or no hardware brightness).
     func adaptiveStatusLine(for observation: DisplayObservation) -> String? {
-        guard observation.displayClass != .builtIn,
+        guard observation.isPhysicalExternal,
               settings.adaptiveBrightnessSyncEnabled || settings.adaptiveWarmthEnabled
                 || settings.clockScheduleEnabled || settings.adaptiveLocationModeEnabled,
               brightnessMethod[observation.recordID] == .hardware else { return nil }
@@ -2815,7 +2816,7 @@ final class AppModel: ObservableObject {
         guard let incoming = settings.appPresets.first(where: {
             $0.bundleIdentifier == frontmostBundleID
         }) else { return }
-        for observation in displays where observation.displayClass != .builtIn && observation.isActive {
+        for observation in displays where observation.isPhysicalExternal && observation.isActive {
             let id = observation.recordID
             if brightnessMethod[id] == nil { await refreshBrightness(for: observation) }
             guard brightnessMethod[id] == .hardware else { continue }
@@ -2841,7 +2842,7 @@ final class AppModel: ObservableObject {
     private func appPresetDisplaySnapshots() -> [AppPresetPolicy.DisplaySnapshot] {
         displays.compactMap { observation in
             let id = observation.recordID
-            guard observation.displayClass != .builtIn, observation.isActive,
+            guard observation.isPhysicalExternal, observation.isActive,
                   brightnessMethod[id] == .hardware,
                   settings.faceLightPriorStateByDisplay[id.rawValue] == nil else { return nil }
             return AppPresetPolicy.DisplaySnapshot(
@@ -3582,11 +3583,11 @@ final class AppModel: ObservableObject {
         if enabled { NotificationDelivery.requestAuthorization() }
     }
 
-    /// True when at least one REAL external display is currently present. The `.virtual` exclusion
-    /// matters: macOS's placeholder is not a monitor arriving, and treating it as one would make
-    /// auto-disconnect turn the built-in off at the exact moment it is the only screen left.
+    /// True when at least one REAL external display is currently present. Excludes virtual displays
+    /// (macOS's headless placeholder and Screen Sharing's virtual display), which are not physical
+    /// monitors arriving and must never trigger auto-disconnect or display-sleep assertions.
     var hasExternalDisplay: Bool {
-        displays.contains { $0.displayClass != .builtIn && $0.displayClass != .virtual }
+        displays.contains(where: \.isPhysicalExternal)
     }
 
     /// On an external-arrival edge (and only then), turn the built-in panel off through the gated
@@ -4431,7 +4432,7 @@ final class AppModel: ObservableObject {
     /// external whose capabilities haven't been read yet is treated as capable (`ddcSupports`).
     private func volumeCapableDisplayIDs() -> Set<DisplayRecordID> {
         Set(displays
-            .filter { $0.displayClass != .builtIn && ddcSupports(HardwareControl.volume.vcp, for: $0) }
+            .filter { $0.isPhysicalExternal && ddcSupports(HardwareControl.volume.vcp, for: $0) }
             .map(\.recordID))
     }
 

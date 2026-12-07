@@ -1207,7 +1207,7 @@ private struct AppPresetRow: View {
     }
 
     private var externalDisplays: [DisplayObservation] {
-        model.displays.filter { $0.displayClass != .builtIn && $0.isActive }
+        model.displays.filter { $0.isPhysicalExternal && $0.isActive }
     }
 
     private var targetBinding: Binding<AppPresetPolicy.Target> {

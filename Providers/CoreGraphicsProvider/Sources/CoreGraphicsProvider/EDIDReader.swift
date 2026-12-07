@@ -11,6 +11,11 @@ import IOKit
 public enum EDIDReader {
     /// Best-effort raw EDID bytes for `cgID`, or nil if none is exposed for it.
     public static func rawEDID(for cgID: CGDirectDisplayID) -> [UInt8]? {
+        let modeCount = (CGDisplayCopyAllDisplayModes(cgID, nil) as? [CGDisplayMode])?.count ?? 0
+        guard !DisplayActivity.isVirtualDisplay(
+            vendorNumber: CGDisplayVendorNumber(cgID),
+            modelNumber: CGDisplayModelNumber(cgID),
+            modeCount: modeCount) else { return nil }
         let candidates = allEDIDs()
         guard !candidates.isEmpty else { return nil }
 

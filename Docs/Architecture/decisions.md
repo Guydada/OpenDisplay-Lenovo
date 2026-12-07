@@ -7,6 +7,8 @@ must go through an [RFC](../RFCs/0000-template.md).
 
 | ID | Decision | Status | Rationale |
 |----|----------|--------|-----------|
+| D-014 | Mitigate Y34wz-30 HDMI-CEC conflicts via monitor OSD instead of macOS/SIP overrides | Accepted | Turning off **OSD → Port Settings → Mirrored Power Button → HDMI** stops macOS `corercd` wake input-hijacks, disconnect `<Standby>` shutoffs, and the 5/sec `<Give Device Vendor ID>` loop without disabling SIP, modifying system daemons, or replacing the HDMI cable. Rejected: tampering with `corercd`/SIP (fragile/unsafe) and mandatory USB-C→DP cable swap (unnecessary once OSD fix was log-verified). Evidence: [#1](https://github.com/Guydada/OpenDisplay-Lenovo/issues/1). |
+| D-013 | Classify virtual displays via computed properties and refuse conflicting single-candidate DDC fallback | Accepted | Keeps `~/Library/Application Support/OpenDisplay/*.json` wire-compatible with upstream `aquitaine/OpenDisplay` while excluding Apple's `"Screen Sharing Virtual Display"` (`0x6161706c`/`0x1234`) from EDID, DDC, wake/layout/notification/audio policies, and refusing to bind an identity-conflicting single `IOAVService` proxy. Rejected: adding a new `DisplayClass`/`ConnectionTransport` Codable raw value (breaks shared-store round-trips with upstream). Evidence: `28d78cb`, `726/726` unit tests. |
 | D-001 | Core / Labs product split | Accepted | Keeps experimental system mechanisms out of normal startup & recovery. |
 | D-002 | Apple Silicon is the certified lifecycle baseline | Accepted | Public evidence shows materially different Intel behavior. |
 | D-003 | Logical disconnect is a transaction, not a direct command | Accepted | Enables preflight, checkpoint, verification, rollback, audit. |
@@ -29,6 +31,8 @@ must go through an [RFC](../RFCs/0000-template.md).
   experimental lifecycle and virtual-display providers are separable targets absent from
   the public-API-only flavor.
 - D-004 → `Apps/OpenDisplayRescue` reads the `CheckpointStore` format independently.
+- D-013 → `Packages/DisplayDomain/Sources/DisplayDomain/{DisplayActivity,DisplayModels,DDCServiceMatcher}.swift`, `Providers/CoreGraphicsProvider/Sources/{CoreGraphicsProvider,CoreGraphicsProvider/EDIDReader}.swift`, and `Providers/ExperimentalLifecycleProvider/Sources/DDCControl.swift`.
+- D-014 → `Docs/Compatibility/Lenovo-Y34wz-30.md#hdmi-cec-and-macos-screen-sharing`.
 
 ## Open questions (need owners / legal)
 

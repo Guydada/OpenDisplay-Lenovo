@@ -1,9 +1,9 @@
 class OpendisplayLenovo < Formula
   desc "Control Lenovo Legion Y34wz-30 lighting and display settings on macOS"
   homepage "https://github.com/Guydada/OpenDisplay-Lenovo"
-  url "https://github.com/Guydada/OpenDisplay-Lenovo/archive/2c1724d2701375dc9008df84c546f3a567e9deb2.tar.gz"
-  version "1.0.0"
-  sha256 "8b82451c64160514cf04f6c9fb0434e3dd45bdd34b9498c32775a9397ed20486"
+  url "https://github.com/Guydada/OpenDisplay-Lenovo/archive/28d78cb57da73453a3cbc4560cd950c714bd24df.tar.gz"
+  version "1.0.1"
+  sha256 "d2e5b0eefad6bcf8863ef01bd74ff85ce59297d5285f3b5c1058199913cc6abf"
   license "GPL-3.0-or-later"
 
   depends_on xcode: ["16.0", :build]

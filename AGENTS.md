@@ -1,9 +1,20 @@
-# OpenDisplay Lenovo
+# OpenDisplay Lenovo (`AGENTS.md`)
 
-Read the [project README](README.md) and [hardware notes](Docs/Compatibility/Lenovo-Y34wz-30.md). Keep the menu-bar display card, settings, CLI and shared providers as the integration points. Match OpenDisplay’s existing controls.
+Code (`Packages/`, `Providers/`, `Apps/`, `Tools/`), `project.yml`, tests, and `scripts/check-invariants.py` are the source of truth. Start with [README.md](README.md), [DECISIONS.md](DECISIONS.md), and [lenovo-display-ops](.agents/skills/lenovo-display-ops/SKILL.md).
 
-- Identify the Lenovo model on both the display and DDC binding before sending model-specific settings. Keep indexed DDC writes together under the bus lock.
-- Use the dedicated USB feature transport for strip colors. Require one matching monitor and controller. Report successful writes and physical observations separately.
-- Start hardware checks with `lenovo <selector> lighting-status` and `color … --dry-run`. Live changes require a deliberate operator action.
-- Run `make test`, `scripts/build-lenovo-local.sh`, `scripts/test-lenovo-lighting.sh` and the OpenDisplay-PublicAPIOnly scheme locally. Use one running app copy at a time because upstream and the fork share an app identity.
-- Keep distribution source-based. Version the app in `project.yml` and pin the matching source archive and SHA-256 in the Homebrew formula.
+## Commands
+
+```sh
+make test
+./scripts/check-invariants.py && ./scripts/check-invariants.py --self-test
+./scripts/check-docs.sh && ./scripts/check-private.sh
+scripts/build-lenovo-local.sh && scripts/test-lenovo-lighting.sh
+```
+
+## Rules Automated Checks Cannot Catch
+
+- Identify the Lenovo model on both the display and DDC binding before sending model-specific settings; keep indexed DDC writes together under the bus lock.
+- Use the dedicated USB feature transport for strip colors, require one matching monitor and controller, and report successful writes separately from physical observations.
+- Start hardware checks with `lenovo <selector> lighting-status` and `color … --dry-run`; live hardware writes require deliberate operator action.
+- Run the `OpenDisplay-PublicAPIOnly` scheme locally when changing providers; run only one app copy at a time (fork shares app identity with upstream).
+- Keep distribution source-based: version in `project.yml` and pin the matching source archive + SHA-256 in `Formula/`.

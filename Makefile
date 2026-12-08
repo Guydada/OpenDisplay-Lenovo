@@ -33,15 +33,14 @@ release: ## Build the packages in release configuration
 	$(SWIFT) build -c release
 
 .PHONY: lint
-lint: ## Run SwiftLint if available
-	@if command -v swiftlint >/dev/null 2>&1; then swiftlint lint; \
-	else echo "swiftlint not installed (brew install swiftlint / apt). Skipping."; fi
+lint: ## Run SwiftLint (fail-closed if unavailable)
+	@command -v swiftlint >/dev/null 2>&1 || { echo "error: swiftlint not installed (run: brew install swiftlint)" >&2; exit 1; }
+	swiftlint lint
 
 .PHONY: format
-format: ## Run swift-format in place if available
-	@if command -v swift-format >/dev/null 2>&1; then \
-		swift-format format -i -r Packages Providers Apps Tools; \
-	else echo "swift-format not installed. Skipping."; fi
+format: ## Run swift-format in place (fail-closed if unavailable)
+	@command -v swift-format >/dev/null 2>&1 || { echo "error: swift-format not installed (run: brew install swift-format)" >&2; exit 1; }
+	swift-format format -i -r Packages Providers Apps Tools
 
 .PHONY: xcode
 xcode: ## Generate OpenDisplay.xcodeproj (XcodeGen) for the macOS app/providers/CLI

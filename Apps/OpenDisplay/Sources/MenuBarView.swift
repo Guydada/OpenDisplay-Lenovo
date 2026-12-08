@@ -9,7 +9,7 @@ import TopologyCore
 /// per-display row that expands to the *fast, frequent* controls — one unified brightness slider,
 /// volume when the panel reports it, status chips, and a few quick actions. Everything detailed
 /// (resolution, colour, rotation, hardware/DDC, rename, info) lives one click away in Settings, so the
-/// popover stays lean. See `Docs/InterfaceRedesign.md`.
+/// popover stays lean.
 struct MenuBarView: View {
     @EnvironmentObject private var model: AppModel
     @State private var expandedID: DisplayRecordID?

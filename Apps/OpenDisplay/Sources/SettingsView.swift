@@ -11,7 +11,7 @@ import TopologyCore
 /// topology isn't duplicated with the menu bar), "Arrange" is promoted out of Scenes into its own
 /// item, and diagnostics/recovery/Labs are unified under "Health & Recovery". "About" sits directly
 /// below Health & Recovery and mirrors the standalone About window (`AboutView`) as an inline card.
-/// See `Docs/InterfaceRedesign.md`.
+///
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @State private var section: SettingsSection? = .displays

@@ -11,7 +11,7 @@ import ExperimentalLifecycleProvider
 /// The per-display detail pane (Settings → Displays). This is where everything that used to crowd the
 /// menu-bar card now lives: resolution & refresh, appearance (rotation/colour), hardware controls,
 /// input, "use as", identity, and read-only info — grouped into System-Settings-style cards. The menu
-/// bar deep-links here via "Display settings…". See `Docs/InterfaceRedesign.md`.
+/// bar deep-links here via "Display settings…".
 struct DisplayDetailView: View {
     @EnvironmentObject private var model: AppModel
     let display: DisplayObservation

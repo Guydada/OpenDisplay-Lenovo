@@ -109,7 +109,7 @@ change until 1.0.
   system-wide restore once if it doesn't, and only then forgets it. (#40)
 - **When a reconnect fails, the app says so.** The display stays in the menu marked "Didn't come
   back on", with a Try again button and a link to
-  [recovery steps](Docs/Recovering-a-stranded-display.md). The failure is written to the audit log,
+  [recovery steps](.agents/skills/lenovo-display-ops/references/stranded-display-recovery.md). The failure is written to the audit log,
   and posted as a notification if you have display notifications on. The CLI exits with an error
   and the same pointer instead of printing "reconnected".
 

@@ -1,4 +1,4 @@
-<h1><img src="Docs/images/lenovo-banner.svg" width="100%" alt="OpenDisplay Lenovo — menu-bar lighting for the Legion Y34wz-30"></h1>
+<h1><img src="assets/images/lenovo-banner.svg" width="100%" alt="OpenDisplay Lenovo — menu-bar lighting for the Legion Y34wz-30"></h1>
 
 [![Apple Silicon · macOS 14+](https://img.shields.io/badge/Apple_Silicon-macOS_14%2B-236878?logo=apple&logoColor=white)](#install-on-your-mac) [![Install with Homebrew](https://img.shields.io/badge/Homebrew-source_install-805b27?logo=homebrew&logoColor=white)](#install-on-your-mac) [![Fork of OpenDisplay](https://img.shields.io/badge/fork_of-OpenDisplay-48578c?logo=github&logoColor=white)](https://github.com/aquitaine/OpenDisplay/tree/v0.11.8) [![GPL-3.0-or-later license](https://img.shields.io/badge/license-GPL--3.0--or--later-35694b)](LICENSE)
 
@@ -6,7 +6,7 @@
 
 [Install on your Mac](#install-on-your-mac) · [Connect the monitor](#connect-the-monitor) · [Troubleshooting](#troubleshooting)
 
-<a href="Docs/images/lenovo-color-picker.png"><img src="Docs/images/lenovo-color-picker.png" width="288" alt="Displays menu for the Y34wz-30 with the strip color picker expanded below the volume slider"></a> <a href="Docs/images/lenovo-settings.png"><img src="Docs/images/lenovo-settings.png" width="450" alt="Lenovo Legion settings with four preset palettes, six individual zone colors, a saved palette, and custom wave controls"></a>
+<a href="assets/images/lenovo-color-picker.png"><img src="assets/images/lenovo-color-picker.png" width="288" alt="Displays menu for the Y34wz-30 with the strip color picker expanded below the volume slider"></a> <a href="assets/images/lenovo-settings.png"><img src="assets/images/lenovo-settings.png" width="450" alt="Lenovo Legion settings with four preset palettes, six individual zone colors, a saved palette, and custom wave controls"></a>
 
 *The Displays menu and the Lenovo Legion settings card, shown with sample settings. Click either screenshot to enlarge it.*
 
@@ -59,7 +59,7 @@ If the Lenovo is a secondary display, run `opendisplay-lenovo list` and replace 
 
 **Audio meter stays dark.** Play something audible on the Mac. In **System Settings → Privacy & Security → Screen & System Audio Recording**, check that OpenDisplay has permission. The meter measures playback volume in memory. [Privacy and security](SECURITY.md)
 
-**Monitor switches to HDMI or powers off when Screen Sharing connects or disconnects.** On Apple Silicon Macs over native HDMI, macOS sends HDMI-CEC wake (`Active Source`) and sleep (`Standby`) commands independently of OpenDisplay. On the monitor, set **OSD → Port Settings → Mirrored Power Button → HDMI → Off**. If Screen Sharing blanks the physical HDMI screen, switch the viewer from **High Performance** to **Standard** mode. [HDMI-CEC and Screen Sharing notes](Docs/Compatibility/Lenovo-Y34wz-30.md#hdmi-cec-and-macos-screen-sharing)
+**Monitor switches to HDMI or powers off when Screen Sharing connects or disconnects.** On Apple Silicon Macs over native HDMI, macOS sends HDMI-CEC wake (`Active Source`) and sleep (`Standby`) commands independently of OpenDisplay. On the monitor, set **OSD → Port Settings → Mirrored Power Button → HDMI → Off**. If Screen Sharing blanks the physical HDMI screen, switch the viewer from **High Performance** to **Standard** mode. [HDMI-CEC and Screen Sharing notes](.agents/skills/lenovo-display-ops/references/y34wz-30-hardware.md#hdmi-cec-and-macos-screen-sharing)
 
 <details>
 <summary><strong>Update, uninstall, or switch from upstream OpenDisplay</strong></summary>
@@ -89,6 +89,6 @@ The lighting tests use a simulated USB writer and isolated preferences. They cov
 
 ## About this fork
 
-Built for one connected **Lenovo Legion Y34wz-30** and maintained as a hobby project. Hardware checks confirmed solid red, multiple colors at once, a moving Marquee, and playback-reactive lighting. Exact zone orientation, persistence across sleep, and some picture modes remain unverified. [Hardware results and USB protocol](Docs/Compatibility/Lenovo-Y34wz-30.md)
+Built for one connected **Lenovo Legion Y34wz-30** and maintained as a hobby project. Hardware checks confirmed solid red, multiple colors at once, a moving Marquee, and playback-reactive lighting. Exact zone orientation, persistence across sleep, and some picture modes remain unverified. [Hardware results and USB protocol](.agents/skills/lenovo-display-ops/references/y34wz-30-hardware.md) · [Decisions](DECISIONS.md)
 
 The Mac app, display engine, CLI and recovery tools come from **aquitaine/OpenDisplay 0.11.8**. This fork adds Lenovo monitor support and a Homebrew source package. The picture settings draw on the published Y34wz-30 register reference. [Upstream project](https://github.com/aquitaine/OpenDisplay/tree/v0.11.8) · [Register reference](https://github.com/Ferroman/lenovo-y34wz-cli/blob/28705fe98007a24f11d0eea9462b1c1228d02806/docs/reference.md) · [GPL-3.0-or-later license](LICENSE)

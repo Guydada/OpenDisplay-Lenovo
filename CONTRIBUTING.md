@@ -47,7 +47,7 @@ no hardware needed.
 
 Any change to **lifecycle, the transaction coordinator, checkpoints, the rescue path,
 startup, IPC, capture, update, or network** requires a **threat & recovery review**, and
-typically an [RFC](Docs/RFCs/0000-template.md). The same applies to provider interfaces,
+a recorded decision in [DECISIONS.md](DECISIONS.md). The same applies to provider interfaces,
 schema/API breaking changes, telemetry, licensing, and Labs → Core graduation.
 
 ## Safety expectations

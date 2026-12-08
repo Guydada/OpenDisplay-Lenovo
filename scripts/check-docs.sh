@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# aos-gate-sha: e7343f480aba
+# aos-gate-sha: 13d1969460cf
 # SPDX-License-Identifier: MIT
 # Canonical Agent-OS documentation, Markdown hygiene, and skill-discovery gate.
 # Standalone (zero external dependencies beyond Python 3 stdlib); supports optional
@@ -39,6 +39,8 @@ Environment variables (override .agents/contract.toml; empty/unset uses contract
   CHECK_MERMAID=1                   1 = validate fenced mermaid diagram headers in Markdown
   REQUIRED_ROOT_DOCS="README.md AGENTS.md"
                                     Space-separated required root files (empty = none)
+  REPO_MODE="standalone"            "standalone" (full repo) or "fork" (delta vs UPSTREAM_REF)
+  UPSTREAM_REF="upstream/main"      Git ref used as merge-base when REPO_MODE=fork
   REPO_ROOT=""                      Target repository root (overridden by --root)
 EOF
 }
@@ -122,6 +124,8 @@ FORBIDDEN_NESTED_HEADING_RE = re.compile(
 )
 
 DEFAULTS: dict[str, Any] = {
+    "repo_mode": "standalone",
+    "upstream_ref": "upstream/main",
     "agents_max_lines": 120,
     "agents_max_bytes": 0,
     "forbid_docs_dir": True,
@@ -148,6 +152,12 @@ def load_contract(root: pathlib.Path) -> dict[str, Any]:
             data = tomllib.loads(contract_path.read_text(encoding="utf-8"))
         except Exception as exc:
             raise ValueError(f".agents/contract.toml parse error: {exc}") from exc
+        repo_cfg = data.get("repo", {})
+        if isinstance(repo_cfg, dict):
+            if "mode" in repo_cfg:
+                cfg["repo_mode"] = str(repo_cfg["mode"])
+            if "upstream_ref" in repo_cfg:
+                cfg["upstream_ref"] = str(repo_cfg["upstream_ref"])
         docs_cfg = data.get("docs", {})
         if isinstance(docs_cfg, dict):
             for key in cfg:
@@ -163,6 +173,10 @@ def load_contract(root: pathlib.Path) -> dict[str, Any]:
                 cfg["check_bare_skills_dir"] = bool(skills_cfg["check_bare_skills_dir"])
 
     # Env overrides win over contract.toml (strict CLI > env > repo-config > defaults).
+    if os.environ.get("REPO_MODE"):
+        cfg["repo_mode"] = os.environ["REPO_MODE"]
+    if os.environ.get("UPSTREAM_REF"):
+        cfg["upstream_ref"] = os.environ["UPSTREAM_REF"]
     def env_int(name: str, key: str) -> None:
         if name in os.environ and os.environ[name] != "":
             cfg[key] = int(os.environ[name])
@@ -245,12 +259,55 @@ def classify_markdown(root: pathlib.Path, md_files: list[pathlib.Path], skills_d
     return buckets
 
 
+def fork_delta_paths(root: pathlib.Path, upstream_ref: str) -> set[str]:
+    """Return paths added or modified relative to merge-base(upstream_ref, HEAD), including staged & untracked."""
+    mb = subprocess.run(
+        ["git", "-C", str(root), "merge-base", upstream_ref, "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if mb.returncode != 0 or not mb.stdout.strip():
+        raise ValueError(
+            f"mode='fork' cannot resolve merge-base with {upstream_ref!r} -> "
+            "run `git fetch upstream` or update `[repo].upstream_ref` in .agents/contract.toml"
+        )
+    base = mb.stdout.strip()
+    changed: set[str] = set()
+    for cmd in (
+        ["git", "-C", str(root), "diff", "--name-only", "-z", base],
+        ["git", "-C", str(root), "diff", "--name-only", "--cached", "-z", base],
+        ["git", "-C", str(root), "ls-files", "-z", "-o", "--exclude-standard"],
+    ):
+        res = subprocess.run(cmd, capture_output=True, check=False)
+        if res.returncode == 0:
+            for raw in res.stdout.split(b"\x00"):
+                if raw:
+                    changed.add(raw.decode("utf-8", errors="replace"))
+    return changed
+
+
 def check_root(root: pathlib.Path) -> tuple[dict[str, Any], int]:
     errors: list[str] = []
     try:
         cfg = load_contract(root)
     except ValueError as exc:
         return {"ok": False, "root": str(root), "errors": [str(exc)]}, 2
+
+    repo_mode = str(cfg["repo_mode"])
+    if repo_mode not in ("standalone", "fork"):
+        return {
+            "ok": False,
+            "root": str(root),
+            "errors": [f"invalid [repo].mode={repo_mode!r} -> expected 'standalone' or 'fork'"],
+        }, 2
+    is_fork = repo_mode == "fork"
+    delta_files: set[str] | None = None
+    if is_fork:
+        try:
+            delta_files = fork_delta_paths(root, str(cfg["upstream_ref"]))
+        except ValueError as exc:
+            return {"ok": False, "root": str(root), "errors": [str(exc)]}, 2
 
     # INVARIANT: Match root directory & file bans case-insensitively on actual directory entries
     # so macOS APFS and Linux ext4 enforce identical rules (e.g., Docs/ == docs/).
@@ -259,70 +316,106 @@ def check_root(root: pathlib.Path) -> tuple[dict[str, Any], int]:
     if not cfg["forbid_docs_dir"]:
         allow_shadow.add("docs")
     forbid_shadow = {x.lower() for x in cfg["forbid_shadow_dirs"]} - allow_shadow
-
-    for entry in sorted(root_entries, key=lambda p: p.name.lower()):
-        if entry.is_dir() and entry.name.lower() in forbid_shadow:
-            errors.append(
-                f"forbidden shadow doc directory exists: {entry.name}/ -> migrate direction to root docs, "
-                "procedures to .agents/skills/*/SKILL.md, and facts to code or skill references/ "
-                "(or allowlist explicitly via ALLOW_SHADOW_DIRS / .agents/contract.toml)"
-            )
-
     forbid_tasks = {x.lower() for x in cfg["forbid_root_task_docs"]}
-    for entry in sorted(root_entries, key=lambda p: p.name.lower()):
-        if entry.is_file() and entry.name.lower() in forbid_tasks:
-            errors.append(
-                f"forbidden root task/spec file exists: {entry.name} -> track tasks in GitHub Issues "
-                "and technical details in code/DECISIONS.md"
-            )
 
-    # Also catch nested notes/ shadow directories inside active source trees (e.g., stack/*/notes/).
-    if "notes" in forbid_shadow:
-        git_files = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-coz", "--exclude-standard"],
-            capture_output=True,
-            check=False,
-        )
-        seen_notes: set[str] = set()
-        raw_paths = (
-            [r.decode("utf-8", errors="replace") for r in git_files.stdout.split(b"\x00") if r]
-            if git_files.returncode == 0
-            else [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and ".git" not in p.parts]
-        )
-        for rel_s in raw_paths:
+    if is_fork and delta_files is not None:
+        # WHY: Live-synced forks leave upstream's legacy docs/ untouched (zero merge conflicts),
+        # while forbidding the fork's own delta from adding new files in shadow doc/task paths.
+        for rel_s in sorted(delta_files):
             parts = pathlib.Path(rel_s).parts
-            for idx, part in enumerate(parts[:-1]):
-                if part.lower() == "notes" and "third_party" not in parts[:idx]:
-                    notes_dir = "/".join(parts[: idx + 1])
-                    if notes_dir not in seen_notes:
-                        seen_notes.add(notes_dir)
+            if not parts or not (root / rel_s).is_file():
+                continue
+            if len(parts) > 1 and parts[0].lower() in forbid_shadow:
+                errors.append(
+                    f"{rel_s}: fork delta adds/edits file in forbidden shadow dir {parts[0]}/ -> "
+                    "keep fork notes in .agents/rules/, .agents/DECISIONS.md, or .agents/skills/"
+                )
+            elif len(parts) == 1 and parts[0].lower() in forbid_tasks:
+                errors.append(
+                    f"{rel_s}: fork delta adds forbidden root task/spec file -> track tasks in GitHub Issues"
+                )
+            elif "notes" in forbid_shadow:
+                for idx, part in enumerate(parts[:-1]):
+                    if part.lower() == "notes" and "third_party" not in parts[:idx]:
                         errors.append(
-                            f"forbidden shadow notes directory exists: {notes_dir}/ -> move empirical facts "
-                            "to code/skill references/ and decisions to root DECISIONS.md"
+                            f"{rel_s}: fork delta adds file in forbidden nested notes/ dir -> "
+                            "move facts to code/skill references/ and decisions to .agents/DECISIONS.md"
                         )
-
-    for name in cfg["required_root_docs"]:
-        if not (root / name).is_file():
-            errors.append(
-                f"missing required root doc: {name} -> create {name} or adjust REQUIRED_ROOT_DOCS"
-            )
-
-    claude_path = root / "CLAUDE.md"
-    if cfg["require_claude_pointer"] and (claude_path.exists() or claude_path.is_symlink()):
-        if claude_path.is_symlink():
-            errors.append(
-                "CLAUDE.md is a symlink -> replace with a regular file containing '@AGENTS.md' for clean cross-harness loading"
-            )
-        elif claude_path.is_file():
-            if claude_path.read_text(encoding="utf-8", errors="replace").strip() != "@AGENTS.md":
+                        break
+        # If the fork itself owns CLAUDE.md (created/edited in delta), keep pointer discipline.
+        claude_path = root / "CLAUDE.md"
+        if "CLAUDE.md" in delta_files and cfg["require_claude_pointer"] and (claude_path.exists() or claude_path.is_symlink()):
+            if claude_path.is_symlink():
+                errors.append(
+                    "CLAUDE.md is a symlink -> replace with a regular file containing '@AGENTS.md' for clean cross-harness loading"
+                )
+            elif claude_path.is_file() and claude_path.read_text(encoding="utf-8", errors="replace").strip() != "@AGENTS.md":
                 errors.append(
                     "CLAUDE.md must contain only '@AGENTS.md' -> keep all rules in AGENTS.md"
                 )
+    else:
+        for entry in sorted(root_entries, key=lambda p: p.name.lower()):
+            if entry.is_dir() and entry.name.lower() in forbid_shadow:
+                errors.append(
+                    f"forbidden shadow doc directory exists: {entry.name}/ -> migrate direction to root docs, "
+                    "procedures to .agents/skills/*/SKILL.md, and facts to code or skill references/ "
+                    "(or allowlist explicitly via ALLOW_SHADOW_DIRS / .agents/contract.toml)"
+                )
+
+        for entry in sorted(root_entries, key=lambda p: p.name.lower()):
+            if entry.is_file() and entry.name.lower() in forbid_tasks:
+                errors.append(
+                    f"forbidden root task/spec file exists: {entry.name} -> track tasks in GitHub Issues "
+                    "and technical details in code/DECISIONS.md"
+                )
+
+        # Also catch nested notes/ shadow directories inside active source trees (e.g., stack/*/notes/).
+        if "notes" in forbid_shadow:
+            git_files = subprocess.run(
+                ["git", "-C", str(root), "ls-files", "-coz", "--exclude-standard"],
+                capture_output=True,
+                check=False,
+            )
+            seen_notes: set[str] = set()
+            raw_paths = (
+                [r.decode("utf-8", errors="replace") for r in git_files.stdout.split(b"\x00") if r]
+                if git_files.returncode == 0
+                else [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and ".git" not in p.parts]
+            )
+            for rel_s in raw_paths:
+                parts = pathlib.Path(rel_s).parts
+                for idx, part in enumerate(parts[:-1]):
+                    if part.lower() == "notes" and "third_party" not in parts[:idx]:
+                        notes_dir = "/".join(parts[: idx + 1])
+                        if notes_dir not in seen_notes:
+                            seen_notes.add(notes_dir)
+                            errors.append(
+                                f"forbidden shadow notes directory exists: {notes_dir}/ -> move empirical facts "
+                                "to code/skill references/ and decisions to root DECISIONS.md"
+                            )
+
+        for name in cfg["required_root_docs"]:
+            if not (root / name).is_file():
+                errors.append(
+                    f"missing required root doc: {name} -> create {name} or adjust REQUIRED_ROOT_DOCS"
+                )
+
+        claude_path = root / "CLAUDE.md"
+        if cfg["require_claude_pointer"] and (claude_path.exists() or claude_path.is_symlink()):
+            if claude_path.is_symlink():
+                errors.append(
+                    "CLAUDE.md is a symlink -> replace with a regular file containing '@AGENTS.md' for clean cross-harness loading"
+                )
+            elif claude_path.is_file():
+                if claude_path.read_text(encoding="utf-8", errors="replace").strip() != "@AGENTS.md":
+                    errors.append(
+                        "CLAUDE.md must contain only '@AGENTS.md' -> keep all rules in AGENTS.md"
+                    )
 
     agents_path = root / "AGENTS.md"
     agents_lines = 0
     agents_bytes = 0
-    if agents_path.is_file():
+    if not is_fork and agents_path.is_file():
         agents_raw = agents_path.read_bytes()
         agents_bytes = len(agents_raw)
         agents_lines = len(agents_raw.decode("utf-8", errors="replace").splitlines())
@@ -336,10 +429,38 @@ def check_root(root: pathlib.Path) -> tuple[dict[str, Any], int]:
                 f"AGENTS.md exceeds byte budget: {agents_bytes} > {cfg['agents_max_bytes']} bytes -> "
                 "compress always-loaded prose and move procedures to skills"
             )
+    elif is_fork and delta_files is not None:
+        # Enforce the same lean line/byte budget on fork-owned rule files (AGENTS.md if fork-added,
+        # AGENTS.override.md, .agents/rules/*.md, .claude/rules/*.md).
+        overlay_paths: list[pathlib.Path] = []
+        for candidate in ("AGENTS.md", "AGENTS.override.md"):
+            if candidate in delta_files and (root / candidate).is_file():
+                overlay_paths.append(root / candidate)
+        for rules_sub in (".agents/rules", ".claude/rules"):
+            rdir = root / rules_sub
+            if rdir.is_dir():
+                for rp in sorted(rdir.glob("*.md")):
+                    if rp.relative_to(root).as_posix() in delta_files and rp.is_file():
+                        overlay_paths.append(rp)
+        for rp in overlay_paths:
+            raw_b = rp.read_bytes()
+            r_lines = len(raw_b.decode("utf-8", errors="replace").splitlines())
+            agents_lines += r_lines
+            agents_bytes += len(raw_b)
+            if r_lines > int(cfg["agents_max_lines"]):
+                errors.append(
+                    f"{rp.relative_to(root)}: fork rule exceeds line budget ({r_lines} > {cfg['agents_max_lines']}L)"
+                )
+            if int(cfg["agents_max_bytes"]) > 0 and len(raw_b) > int(cfg["agents_max_bytes"]):
+                errors.append(
+                    f"{rp.relative_to(root)}: fork rule exceeds byte budget ({len(raw_b)} > {cfg['agents_max_bytes']}B)"
+                )
 
     skills_dir_rel = str(cfg["skills_dir"])
     skills_dir = root / skills_dir_rel
     skill_files = sorted(skills_dir.glob("*/SKILL.md")) if skills_dir.is_dir() else []
+    if is_fork and delta_files is not None:
+        skill_files = [p for p in skill_files if p.relative_to(root).as_posix() in delta_files]
     if cfg["require_skills"] and not skill_files:
         errors.append(
             f"no skills found under {skills_dir_rel}/*/SKILL.md -> add a skill or set REQUIRE_SKILLS=0"
@@ -350,6 +471,8 @@ def check_root(root: pathlib.Path) -> tuple[dict[str, Any], int]:
         bare_skills = root / "skills"
         if bare_skills.is_dir() and not bare_skills.is_symlink():
             bare_found = sorted(bare_skills.glob("*/SKILL.md"))
+            if is_fork and delta_files is not None:
+                bare_found = [p for p in bare_found if p.relative_to(root).as_posix() in delta_files]
             if bare_found:
                 errors.append(
                     f"bare root skills/ has {len(bare_found)} SKILL.md file(s) invisible to AGY/Codex discovery -> "
@@ -399,6 +522,8 @@ def check_root(root: pathlib.Path) -> tuple[dict[str, Any], int]:
                     errors.append(f"{rel}: YAML frontmatter 'description:' is empty")
 
     md_files = discover_markdown_files(root, skill_files)
+    if is_fork and delta_files is not None:
+        md_files = [p for p in md_files if p.relative_to(root).as_posix() in delta_files]
     inventory = classify_markdown(root, md_files, skills_dir_rel)
 
     # Nested README discipline: welcome for human navigation, but thin & free of duplicated decisions/TODOs.
@@ -504,6 +629,7 @@ def check_root(root: pathlib.Path) -> tuple[dict[str, Any], int]:
     report = {
         "ok": len(errors) == 0,
         "root": str(root),
+        "mode": repo_mode,
         "agents_lines": agents_lines,
         "agents_bytes": agents_bytes,
         "agents_max_lines": int(cfg["agents_max_lines"]),
@@ -635,7 +761,42 @@ def run_self_test() -> int:
         if run_check(p).returncode == 0:
             failures.append("broken markdown #anchor was missed")
 
-    payload = {"ok": len(failures) == 0, "controls": 12, "failures": failures}
+        # 13. mode="fork" ignores upstream Docs/, bare skills/, & broken upstream links,
+        #     while catching violations in untracked, staged, or committed fork delta.
+        fk = pathlib.Path(td) / "fork-test"
+        fk.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(fk)], check=True)
+        subprocess.run(["git", "-C", str(fk), "config", "user.email", "t@example.com"], check=True)
+        subprocess.run(["git", "-C", str(fk), "config", "user.name", "T"], check=True)
+        (fk / "Docs").mkdir()
+        (fk / "Docs/PRD.md").write_text("# Upstream PRD\n[Broken](nope.md)\n", encoding="utf-8")
+        (fk / "skills/upstream-tool").mkdir(parents=True)
+        (fk / "skills/upstream-tool/SKILL.md").write_text("# upstream non-standard skill\n", encoding="utf-8")
+        (fk / "README.md").write_text("# Upstream\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(fk), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(fk), "commit", "-q", "--no-verify", "-m", "upstream"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(fk), "branch", "upstream-base"], check=True, capture_output=True)
+        (fk / ".agents/rules").mkdir(parents=True)
+        (fk / ".agents/contract.toml").write_text(
+            '[repo]\nmode = "fork"\nupstream_ref = "upstream-base"\n[docs]\nagents_max_lines = 40\n',
+            encoding="utf-8",
+        )
+        (fk / ".agents/rules/fork.md").write_text("# Fork rules\nSee [README](../../README.md).\n", encoding="utf-8")
+        if run_check(fk).returncode != 0:
+            failures.append("mode='fork' failed on clean fork overlay over legacy upstream Docs/ + skills/")
+        # Negative control A: staged fork file with broken link (pre-commit scenario)
+        (fk / ".agents/rules/fork.md").write_text("# Fork\n[Dead](missing.md)\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(fk), "add", ".agents/rules/fork.md"], check=True)
+        if run_check(fk).returncode == 0:
+            failures.append("mode='fork' missed broken link in staged fork delta")
+        (fk / ".agents/rules/fork.md").write_text("# Fork\nClean.\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(fk), "add", ".agents/rules/fork.md"], check=True)
+        # Negative control B: fork adds a new file under upstream Docs/
+        (fk / "Docs/fork-note.md").write_text("# Bad\n", encoding="utf-8")
+        if run_check(fk).returncode == 0:
+            failures.append("mode='fork' missed new fork file inside Docs/")
+
+    payload = {"ok": len(failures) == 0, "controls": 13, "failures": failures}
     if JSON_MODE:
         print(json.dumps(payload))
     elif failures:
@@ -643,7 +804,7 @@ def run_self_test() -> int:
             print(f"check-docs: self-test error: {f}", file=sys.stderr)
         return 1
     else:
-        print("check-docs: self-test ok (valid + 11 negative controls)")
+        print("check-docs: self-test ok (valid + 12 negative/fork controls)")
     return 0 if not failures else 1
 
 

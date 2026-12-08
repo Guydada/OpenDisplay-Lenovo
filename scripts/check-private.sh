@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# aos-gate-sha: 2875e730c44c
+# aos-gate-sha: c622b25b54f5
 # SPDX-License-Identifier: MIT
 # Canonical Agent-OS privacy, secret, and Apple signing hygiene scanner.
 # Standalone (Python 3 stdlib only); reads optional `.agents/contract.toml` `[private]`
@@ -25,7 +25,9 @@ Flags:
   -h, --help    Show this help message
 
 Environment variables:
-  REPO_ROOT=""  Target repository root (overridden by --root)
+  REPO_ROOT=""                 Target repository root (overridden by --root)
+  REPO_MODE="standalone"       "standalone" (full repo) or "fork" (delta vs UPSTREAM_REF)
+  UPSTREAM_REF="upstream/main" Git ref used as merge-base when REPO_MODE=fork
 EOF
 }
 
@@ -131,21 +133,29 @@ CODE_EXTS_FOR_MDNS = frozenset({
 STRING_OR_COMMENT_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`|//.*$|#.*$')
 
 
-def load_private_contract(root: pathlib.Path) -> tuple[set[str], dict[str, set[str]], set[str]]:
+def load_private_contract(root: pathlib.Path) -> tuple[set[str], dict[str, set[str]], set[str], str, str]:
     allow_rules: set[str] = set()
     allow_rule_files: dict[str, set[str]] = {}
     extra_skip: set[str] = set()
+    repo_mode = os.environ.get("REPO_MODE", "standalone")
+    upstream_ref = os.environ.get("UPSTREAM_REF", "upstream/main")
     cpath = root / ".agents" / "contract.toml"
     if not cpath.is_file() or tomllib is None:
-        return allow_rules, allow_rule_files, extra_skip
+        return allow_rules, allow_rule_files, extra_skip, repo_mode, upstream_ref
     try:
         data = tomllib.loads(cpath.read_text(encoding="utf-8"))
     except Exception as exc:
         print(f"check-private: error: invalid .agents/contract.toml: {exc}", file=sys.stderr)
         sys.exit(2)
+    repo_sec = data.get("repo", {})
+    if isinstance(repo_sec, dict):
+        if "mode" in repo_sec and not os.environ.get("REPO_MODE"):
+            repo_mode = str(repo_sec["mode"])
+        if "upstream_ref" in repo_sec and not os.environ.get("UPSTREAM_REF"):
+            upstream_ref = str(repo_sec["upstream_ref"])
     priv = data.get("private", {})
     if not isinstance(priv, dict):
-        return allow_rules, allow_rule_files, extra_skip
+        return allow_rules, allow_rule_files, extra_skip, repo_mode, upstream_ref
     for rule in priv.get("allow_rules", []):
         if isinstance(rule, str) and rule not in NON_EXEMPTABLE_RULES:
             allow_rules.add(rule)
@@ -157,15 +167,45 @@ def load_private_contract(root: pathlib.Path) -> tuple[set[str], dict[str, set[s
     for sp in priv.get("extra_skip_paths", []):
         if isinstance(sp, str):
             extra_skip.add(sp)
-    return allow_rules, allow_rule_files, extra_skip
+    return allow_rules, allow_rule_files, extra_skip, repo_mode, upstream_ref
 
 
-def list_files(root: pathlib.Path, extra_skip: set[str]) -> list[str]:
+def list_files(root: pathlib.Path, extra_skip: set[str], *, repo_mode: str = "standalone", upstream_ref: str = "upstream/main") -> list[str]:
     in_git = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
         capture_output=True, text=True, check=False,
     ).returncode == 0
-    if in_git:
+    if repo_mode not in ("standalone", "fork"):
+        print(f"check-private: error: invalid [repo].mode={repo_mode!r} (expected 'standalone' or 'fork')", file=sys.stderr)
+        sys.exit(2)
+    if repo_mode == "fork":
+        if not in_git:
+            print("check-private: error: mode='fork' requires a git repository", file=sys.stderr)
+            sys.exit(2)
+        mb = subprocess.run(
+            ["git", "-C", str(root), "merge-base", upstream_ref, "HEAD"],
+            capture_output=True, text=True, check=False,
+        )
+        if mb.returncode != 0 or not mb.stdout.strip():
+            print(
+                f"check-private: error: mode='fork' cannot resolve merge-base with {upstream_ref!r} "
+                "(run `git fetch upstream` or set `[repo].upstream_ref`)",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        base = mb.stdout.strip()
+        seen: set[str] = set()
+        for cmd in (
+            ["git", "-C", str(root), "diff", "--name-only", "-z", base],
+            ["git", "-C", str(root), "diff", "--name-only", "--cached", "-z", base],
+            ["git", "-C", str(root), "ls-files", "-z", "-o", "--exclude-standard"],
+        ):
+            res = subprocess.run(cmd, capture_output=True, check=True)
+            for p in res.stdout.split(b"\0"):
+                if p:
+                    seen.add(p.decode("utf-8", errors="surrogateescape"))
+        raw = sorted(seen)
+    elif in_git:
         res = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z", "-co", "--exclude-standard"],
             capture_output=True, check=True,
@@ -187,7 +227,7 @@ def redact_path(path_str: str, all_rules: list[tuple[str, re.Pattern[str]]]) -> 
 
 
 def scan_root(root: pathlib.Path) -> tuple[dict, int]:
-    allow_rules, allow_rule_files, extra_skip = load_private_contract(root)
+    allow_rules, allow_rule_files, extra_skip, repo_mode, upstream_ref = load_private_contract(root)
     extra_rules: list[tuple[str, re.Pattern[str]]] = []
     priv_file = root / ".private-patterns"
     if priv_file.is_file():
@@ -201,7 +241,7 @@ def scan_root(root: pathlib.Path) -> tuple[dict, int]:
                     sys.exit(2)
 
     all_rules = RULES + extra_rules
-    files = list_files(root, extra_skip)
+    files = list_files(root, extra_skip, repo_mode=repo_mode, upstream_ref=upstream_ref)
     hits: list[dict[str, object]] = []
     files_scanned = 0
 
@@ -240,6 +280,7 @@ def scan_root(root: pathlib.Path) -> tuple[dict, int]:
     report = {
         "ok": len(hits) == 0,
         "root": redact_path(str(root), all_rules),
+        "mode": repo_mode,
         "files_scanned": files_scanned,
         "hits": hits,
     }
@@ -319,6 +360,29 @@ def run_self_test() -> int:
         if ops_rc != 1 or ops_rep["hits"] != [{"file": "lan.txt", "line": 2, "rule": "api-key"}]:
             failures.append({"file": "ops/lan.txt", "line": 0, "rule": "self-test-non-exemptable-failed"})
 
+        # Verify mode="fork" ignores upstream RFC1918 fixture while catching leaks in fork delta.
+        fk_dir = base / "fork-priv"
+        fk_dir.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(fk_dir)], check=True)
+        subprocess.run(["git", "-C", str(fk_dir), "config", "user.email", "t@example.com"], check=True)
+        subprocess.run(["git", "-C", str(fk_dir), "config", "user.name", "T"], check=True)
+        (fk_dir / "upstream_fixture.txt").write_text("ip = " + ".".join(["192", "168", "9", "9"]) + "\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(fk_dir), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(fk_dir), "commit", "-q", "--no-verify", "-m", "upstream"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(fk_dir), "branch", "upstream-base"], check=True, capture_output=True)
+        (fk_dir / ".agents").mkdir()
+        (fk_dir / ".agents/contract.toml").write_text(
+            '[repo]\nmode = "fork"\nupstream_ref = "upstream-base"\n', encoding="utf-8"
+        )
+        fk_clean, fk_clean_rc = scan_root(fk_dir)
+        if fk_clean_rc != 0 or not fk_clean["ok"]:
+            failures.append({"file": "fork-priv", "line": 0, "rule": "self-test-fork-clean-failed"})
+        (fk_dir / "fork_leak.txt").write_text("ip = " + ".".join(["10", "0", "0", "7"]) + "\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(fk_dir), "add", "fork_leak.txt"], check=True)
+        fk_bad, fk_bad_rc = scan_root(fk_dir)
+        if fk_bad_rc != 1 or fk_bad["hits"] != [{"file": "fork_leak.txt", "line": 1, "rule": "rfc1918-ip"}]:
+            failures.append({"file": "fork-priv/fork_leak.txt", "line": 0, "rule": "self-test-fork-delta-missed"})
+
         bad_pat_dir = base / "badpat"
         bad_pat_dir.mkdir()
         (bad_pat_dir / ".private-patterns").write_text("[unclosed\n", encoding="utf-8")
@@ -342,7 +406,7 @@ def run_self_test() -> int:
                 print(f"{f['file']}:{f['line']} [{f['rule']}]", file=sys.stderr)
             print("check-private: self-test FAILED", file=sys.stderr)
         else:
-            print(f"check-private: self-test ok ({len(controls) + 1} negative controls + clean + non-exemptable + regex-error)")
+            print(f"check-private: self-test ok ({len(controls) + 1} negative controls + clean + non-exemptable + fork-delta + regex-error)")
         return 0 if not failures else 1
 
 

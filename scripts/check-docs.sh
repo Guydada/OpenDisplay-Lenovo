@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# aos-gate-sha: 13d1969460cf
+# aos-gate-sha: 33339552afab
 # SPDX-License-Identifier: MIT
 # Canonical Agent-OS documentation, Markdown hygiene, and skill-discovery gate.
 # Standalone (zero external dependencies beyond Python 3 stdlib); supports optional
@@ -37,6 +37,9 @@ Environment variables (override .agents/contract.toml; empty/unset uses contract
   NESTED_README_MAX_LINES=60        Max lines for nested component README.md (0 = disabled)
   CHECK_NESTED_README_HEADINGS=1    1 = ban duplicate Rejected/Decision/ADR/TODO headings in nested README.md
   CHECK_MERMAID=1                   1 = validate fenced mermaid diagram headers in Markdown
+  REQUIRE_README_BANNER=0           1 = require local hero banner image in README.md header
+  REQUIRE_README_BADGES=0           1 = require linked badge strip in README.md header
+  README_MIN_BADGES=2               Minimum valid linked badges when REQUIRE_README_BADGES=1
   REQUIRED_ROOT_DOCS="README.md AGENTS.md"
                                     Space-separated required root files (empty = none)
   REPO_MODE="standalone"            "standalone" (full repo) or "fork" (delta vs UPSTREAM_REF)
@@ -96,6 +99,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.parse
+from html.parser import HTMLParser
 from typing import Any
 
 try:
@@ -139,6 +144,9 @@ DEFAULTS: dict[str, Any] = {
     "nested_readme_max_lines": 60,
     "check_nested_readme_headings": True,
     "check_mermaid": True,
+    "require_readme_banner": False,
+    "require_readme_badges": False,
+    "readme_min_badges": 2,
     "required_root_docs": ["README.md", "AGENTS.md"],
     "allow_nested_readme_paths": [],
 }
@@ -203,6 +211,9 @@ def load_contract(root: pathlib.Path) -> dict[str, Any]:
     env_int("NESTED_README_MAX_LINES", "nested_readme_max_lines")
     env_bool("CHECK_NESTED_README_HEADINGS", "check_nested_readme_headings")
     env_bool("CHECK_MERMAID", "check_mermaid")
+    env_bool("REQUIRE_README_BANNER", "require_readme_banner")
+    env_bool("REQUIRE_README_BADGES", "require_readme_badges")
+    env_int("README_MIN_BADGES", "readme_min_badges")
     env_list("REQUIRED_ROOT_DOCS", "required_root_docs")
     return cfg
 
@@ -626,6 +637,235 @@ def check_root(root: pathlib.Path) -> tuple[dict[str, Any], int]:
                     )
                     broken_links += 1
 
+    readme_badges_count = 0
+    readme_banner_found = False
+    should_check_readme_visuals = (cfg["require_readme_banner"] or cfg["require_readme_badges"]) and (
+        not is_fork or (delta_files is not None and "README.md" in delta_files)
+    )
+    if should_check_readme_visuals:
+        readme_path = root / "README.md"
+        if not readme_path.is_file():
+            if "README.md" not in cfg["required_root_docs"]:
+                errors.append("README.md: missing root README.md required for banner/badge validation")
+        else:
+            readme_raw = readme_path.read_text(encoding="utf-8", errors="replace")
+            readme_no_code = fenced_re.sub("", readme_raw)
+            readme_clean = re.sub(r"<!--.*?-->", "", readme_no_code, flags=re.DOTALL)
+            h2_match = re.search(r"^##\s+", readme_clean, re.MULTILINE)
+            hero_text = readme_clean[: h2_match.start()] if h2_match else readme_clean
+
+            def _clean_md_target(raw_t: str) -> str:
+                t = raw_t.strip()
+                if t.startswith("<") and t.endswith(">"):
+                    return t[1:-1].strip()
+                return t.split()[0] if t else ""
+
+            hero_images: list[dict[str, Any]] = []
+            picture_sources: list[str] = []
+
+            md_linked_img_re = re.compile(r"\[!\[([^\]]*)\]\(([^)]+)\)\]\(([^)]+)\)")
+            md_img_re = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
+
+            def _record_md_linked(m: re.Match[str]) -> str:
+                hero_images.append({
+                    "alt": m.group(1).strip(),
+                    "src": _clean_md_target(m.group(2)),
+                    "href": _clean_md_target(m.group(3)),
+                })
+                return " "
+
+            hero_without_linked = md_linked_img_re.sub(_record_md_linked, hero_text)
+            for m in md_img_re.finditer(hero_without_linked):
+                hero_images.append({
+                    "alt": m.group(1).strip(),
+                    "src": _clean_md_target(m.group(2)),
+                    "href": None,
+                })
+
+            class _HeroHTMLParser(HTMLParser):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.href_stack: list[str | None] = []
+
+                def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                    t = tag.lower()
+                    amap = {k.lower(): (v or "").strip() for k, v in attrs}
+                    if t == "a":
+                        self.href_stack.append(amap.get("href"))
+                    elif t == "img":
+                        src = amap.get("src", "")
+                        if src:
+                            href = next((h for h in reversed(self.href_stack) if h is not None), None)
+                            hero_images.append({"alt": amap.get("alt", ""), "src": src, "href": href})
+                    elif t == "source":
+                        srcset = amap.get("srcset", "")
+                        if srcset:
+                            for entry in srcset.split(","):
+                                cand = entry.strip().split()[0] if entry.strip() else ""
+                                if cand:
+                                    picture_sources.append(cand)
+
+                def handle_endtag(self, tag: str) -> None:
+                    if tag.lower() == "a" and self.href_stack:
+                        self.href_stack.pop()
+
+            _HeroHTMLParser().feed(hero_text)
+
+            remote_badge_re = re.compile(
+                r"^https?://(?:img\.shields\.io/|badgen\.net/|badge\.fury\.io/|"
+                r"github\.com/[^/\s]+/[^/\s]+/actions/workflows/[^/\s]+/badge\.svg)",
+                re.IGNORECASE,
+            )
+            placeholder_badge_re = re.compile(
+                r"(?:^|[-_/.?&=]|%20)(?:todo|tbd|placeholder|coming[-_ ]?soon)(?:$|[-_/.?&=]|%20)",
+                re.IGNORECASE,
+            )
+            placeholder_hosts = {"example.com", "example.org", "example.net", "localhost", "127.0.0.1"}
+            valid_img_exts = {".svg", ".png", ".webp", ".jpg", ".jpeg", ".gif", ".avif"}
+
+            def _is_badge_src(src: str) -> bool:
+                if remote_badge_re.match(src):
+                    return True
+                if src.startswith("/") or scheme_re.match(src):
+                    return False
+                clean = src.split("#", 1)[0].split("?", 1)[0]
+                p = pathlib.PurePosixPath(clean)
+                if p.suffix.lower() != ".svg":
+                    return False
+                stem = p.stem.lower()
+                parts_lower = [part.lower() for part in p.parts[:-1]]
+                return stem.startswith(("badge-", "badge_")) or stem.endswith(("-badge", "_badge")) or "badges" in parts_lower
+
+            def _validate_local_image(src: str, label: str) -> bool:
+                nonlocal broken_links
+                clean = src.split("#", 1)[0].split("?", 1)[0]
+                if not clean or clean.startswith("/") or scheme_re.match(clean):
+                    errors.append(f"README.md: {label} must use a repository-relative local asset path -> {src}")
+                    return False
+                resolved = (root / clean).resolve()
+                try:
+                    in_repo = resolved.is_relative_to(root.resolve())
+                except AttributeError:  # pragma: no cover
+                    in_repo = str(resolved).startswith(str(root.resolve()) + os.sep)
+                if not in_repo or not resolved.is_file():
+                    errors.append(f"README.md: broken local {label} asset -> {src} (file does not exist)")
+                    broken_links += 1
+                    return False
+                if resolved.suffix.lower() not in valid_img_exts:
+                    errors.append(f"README.md: unsupported {label} image format -> {src}")
+                    return False
+                if resolved.stat().st_size == 0:
+                    errors.append(f"README.md: empty {label} asset file -> {src}")
+                    return False
+                if resolved.suffix.lower() == ".svg":
+                    svg_txt = resolved.read_text(encoding="utf-8", errors="replace")
+                    if "<svg" not in svg_txt.lower():
+                        errors.append(f"README.md: invalid SVG {label} asset (missing <svg>) -> {src}")
+                        return False
+                return True
+
+            def _validate_href(href: str, context: str) -> bool:
+                nonlocal broken_links
+                h = href.strip()
+                if not h or h == "#":
+                    errors.append(f"README.md: {context} target link cannot be empty or bare '#'")
+                    return False
+                if scheme_re.match(h):
+                    parsed = urllib.parse.urlparse(h)
+                    if parsed.scheme.lower() != "https" or not parsed.netloc:
+                        errors.append(f"README.md: {context} external link must use https:// -> {h}")
+                        return False
+                    host = (parsed.hostname or "").lower()
+                    if host in placeholder_hosts or "your-org" in host or "your_org" in h.lower() or "your_repo" in h.lower():
+                        errors.append(f"README.md: {context} link uses placeholder target -> {h}")
+                        return False
+                    return True
+                if h.startswith("/"):
+                    errors.append(f"README.md: {context} link must be repository-relative or https:// -> {h}")
+                    return False
+                if "#" in h:
+                    t_path, anchor = h.split("#", 1)
+                else:
+                    t_path, anchor = h, ""
+                resolved = readme_path.resolve() if not t_path else (root / t_path).resolve()
+                if not resolved.exists():
+                    errors.append(f"README.md: broken {context} link target -> {h} (target does not exist)")
+                    broken_links += 1
+                    return False
+                if anchor and resolved.is_file() and resolved.suffix.lower() == ".md":
+                    if anchor.lower() not in get_slugs(resolved):
+                        errors.append(f"README.md: broken {context} markdown anchor -> {h}")
+                        broken_links += 1
+                        return False
+                return True
+
+            banner_candidates = [img for img in hero_images if not _is_badge_src(img["src"])]
+            badge_candidates = [img for img in hero_images if _is_badge_src(img["src"])]
+
+            if cfg["require_readme_banner"]:
+                for psrc in picture_sources:
+                    if not scheme_re.match(psrc) and not psrc.startswith("/"):
+                        _validate_local_image(psrc, "hero banner <source>")
+                if not banner_candidates:
+                    errors.append(
+                        "README.md: missing hero banner image before first '##' section -> "
+                        "add a local banner asset (e.g., assets/<repo>-banner.svg, 1280x320) via "
+                        "<img src=\"...\" width=\"820\" alt=\"...\" /> or ![alt](...)"
+                    )
+                else:
+                    valid_local_banners = 0
+                    for b in banner_candidates:
+                        src = b["src"]
+                        if scheme_re.match(src) or src.startswith("/"):
+                            continue
+                        if _validate_local_image(src, "hero banner"):
+                            if not b["alt"]:
+                                errors.append(f"README.md: hero banner missing alt text -> {src}")
+                            else:
+                                valid_local_banners += 1
+                            if b["href"] is not None:
+                                _validate_href(b["href"], "hero banner")
+                    if valid_local_banners > 0:
+                        readme_banner_found = True
+                    elif all(scheme_re.match(b["src"]) or b["src"].startswith("/") for b in banner_candidates):
+                        errors.append(
+                            "README.md: hero banner must reference a local asset file "
+                            "(e.g., assets/<repo>-banner.svg), not an external URL"
+                        )
+
+            if cfg["require_readme_badges"]:
+                min_badges = max(1, int(cfg["readme_min_badges"]))
+                unlinked_badges = 0
+                for b in badge_candidates:
+                    src = b["src"]
+                    href = b["href"]
+                    src_ok = True
+                    if remote_badge_re.match(src):
+                        if not src.lower().startswith("https://"):
+                            errors.append(f"README.md: badge URL must use https:// -> {src}")
+                            src_ok = False
+                        elif placeholder_badge_re.search(urllib.parse.urlparse(src).path):
+                            errors.append(f"README.md: placeholder claim in badge URL -> {src}")
+                            src_ok = False
+                    else:
+                        src_ok = _validate_local_image(src, "badge")
+                    if href is None:
+                        unlinked_badges += 1
+                        continue
+                    href_ok = _validate_href(href, "badge")
+                    if src_ok and href_ok:
+                        readme_badges_count += 1
+                if readme_badges_count < min_badges:
+                    hint = (
+                        f" ({unlinked_badges} unlinked badge(s) found — wrap badges in real target links)"
+                        if unlinked_badges
+                        else ""
+                    )
+                    errors.append(
+                        f"README.md: found {readme_badges_count} valid linked badge(s), need >= {min_badges} "
+                        f"before first '##' section (img.shields.io flat-square or local assets/badge-*.svg){hint}"
+                    )
+
     report = {
         "ok": len(errors) == 0,
         "root": str(root),
@@ -636,6 +876,8 @@ def check_root(root: pathlib.Path) -> tuple[dict[str, Any], int]:
         "skills_count": len(skill_files),
         "md_count": len(md_files),
         "broken_links": broken_links,
+        "readme_banner": readme_banner_found,
+        "readme_badges": readme_badges_count,
         "inventory": {k: len(v) for k, v in inventory.items()},
         "errors": errors,
     }
@@ -796,7 +1038,134 @@ def run_self_test() -> int:
         if run_check(fk).returncode == 0:
             failures.append("mode='fork' missed new fork file inside Docs/")
 
-    payload = {"ok": len(failures) == 0, "controls": 13, "failures": failures}
+        # 14. Valid HTML hero banner + 2 linked shields.io flat-square badges passes
+        make_valid(p)
+        (p / "assets").mkdir(exist_ok=True)
+        (p / "assets/demo-banner.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320"><rect width="1280" height="320"/></svg>\n',
+            encoding="utf-8",
+        )
+        (p / "README.md").write_text(
+            '<p align="center"><img src="assets/demo-banner.svg" width="820" alt="Demo banner" /></p>\n'
+            '<p align="center">\n'
+            '  <a href="AGENTS.md"><img src="https://img.shields.io/badge/Docs-AGENTS.md-6ec49c?style=flat-square" alt="Docs" /></a>\n'
+            '  <a href="#start-here"><img src="https://img.shields.io/badge/Tier-2-efe9df?style=flat-square" alt="Tier 2" /></a>\n'
+            '</p>\n\n## Start here\n\nSee [AGENTS](AGENTS.md).\n',
+            encoding="utf-8",
+        )
+        r_vis_html = run_check(p, {"REQUIRE_README_BANNER": "1", "REQUIRE_README_BADGES": "1"})
+        if r_vis_html.returncode != 0 or json.loads(r_vis_html.stdout).get("readme_badges") != 2:
+            failures.append(f"valid HTML banner + shields badges failed: {r_vis_html.stdout} {r_vis_html.stderr}")
+
+        # 15. Valid Markdown banner + 2 linked local assets/badge-*.svg passes
+        (p / "assets/badge-one.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="24"></svg>\n', encoding="utf-8")
+        (p / "assets/badge-two.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="24"></svg>\n', encoding="utf-8")
+        (p / "README.md").write_text(
+            '![Demo banner](assets/demo-banner.svg)\n\n'
+            '[![One](assets/badge-one.svg)](AGENTS.md)\n'
+            '[![Two](assets/badge-two.svg)](https://github.com/Guydada/agent-os)\n\n'
+            '## Start here\n\nClean.\n',
+            encoding="utf-8",
+        )
+        r_vis_md = run_check(p, {"REQUIRE_README_BANNER": "1", "REQUIRE_README_BADGES": "1"})
+        if r_vis_md.returncode != 0 or json.loads(r_vis_md.stdout).get("readme_badges") != 2:
+            failures.append(f"valid MD banner + local SVG badges failed: {r_vis_md.stdout} {r_vis_md.stderr}")
+
+        def assert_fails_with(res: subprocess.CompletedProcess[str], needle: str, label: str) -> None:
+            if res.returncode != 1:
+                failures.append(f"{label}: expected rc=1, got rc={res.returncode} ({res.stderr.strip()[:160]})")
+                return
+            try:
+                data = json.loads(res.stdout)
+            except json.JSONDecodeError as exc:
+                failures.append(f"{label}: invalid JSON (possible runtime crash): {exc}; stderr={res.stderr.strip()[:160]}")
+                return
+            errs = " | ".join(data.get("errors", []))
+            if data.get("ok") is not False or needle not in errs:
+                failures.append(f"{label}: expected error containing {needle!r}, got {errs!r}")
+
+        # 16. Negative control: missing hero banner (even with 2 valid badges) caught
+        (p / "README.md").write_text(
+            '# Demo\n\n'
+            '[![One](assets/badge-one.svg)](AGENTS.md)\n'
+            '[![Two](assets/badge-two.svg)](CLAUDE.md)\n',
+            encoding="utf-8",
+        )
+        assert_fails_with(
+            run_check(p, {"REQUIRE_README_BANNER": "1", "REQUIRE_README_BADGES": "1"}),
+            "missing hero banner",
+            "missing hero banner (badges-only README)",
+        )
+
+        # 17. Negative control: broken local hero banner path caught
+        (p / "README.md").write_text(
+            '<p align="center"><img src="assets/missing-banner.svg" width="820" alt="Missing" /></p>\n',
+            encoding="utf-8",
+        )
+        assert_fails_with(
+            run_check(p, {"REQUIRE_README_BANNER": "1"}),
+            "broken local hero banner asset",
+            "broken local hero banner path",
+        )
+
+        # 18. Negative control: fewer than 2 badges (banner + 1 badge) caught
+        (p / "README.md").write_text(
+            '![Demo banner](assets/demo-banner.svg)\n'
+            '[![One](assets/badge-one.svg)](AGENTS.md)\n',
+            encoding="utf-8",
+        )
+        assert_fails_with(
+            run_check(p, {"REQUIRE_README_BANNER": "1", "REQUIRE_README_BADGES": "1"}),
+            "valid linked badge(s), need >= 2",
+            "single badge (< 2)",
+        )
+
+        # 19. Negative control: unlinked badges caught
+        (p / "README.md").write_text(
+            '![Demo banner](assets/demo-banner.svg)\n'
+            '![One](https://img.shields.io/badge/One-1-blue)\n'
+            '![Two](https://img.shields.io/badge/Two-2-green)\n',
+            encoding="utf-8",
+        )
+        assert_fails_with(
+            run_check(p, {"REQUIRE_README_BANNER": "1", "REQUIRE_README_BADGES": "1"}),
+            "unlinked badge(s)",
+            "unlinked badges",
+        )
+
+        # 20. Negative control: badge pointing to nonexistent target or placeholder host caught
+        (p / "README.md").write_text(
+            '![Demo banner](assets/demo-banner.svg)\n'
+            '[![One](assets/badge-one.svg)](MISSING_FILE.md)\n'
+            '[![Two](assets/badge-two.svg)](https://example.com/fake)\n',
+            encoding="utf-8",
+        )
+        assert_fails_with(
+            run_check(p, {"REQUIRE_README_BANNER": "1", "REQUIRE_README_BADGES": "1"}),
+            "broken badge link target",
+            "broken/placeholder badge links",
+        )
+
+        # 21. Negative control: missing local badge SVG asset caught
+        (p / "README.md").write_text(
+            '![Demo banner](assets/demo-banner.svg)\n'
+            '[![One](assets/badge-one.svg)](AGENTS.md)\n'
+            '[![Missing](assets/badge-missing.svg)](CLAUDE.md)\n',
+            encoding="utf-8",
+        )
+        assert_fails_with(
+            run_check(p, {"REQUIRE_README_BANNER": "1", "REQUIRE_README_BADGES": "1"}),
+            "broken local badge asset",
+            "missing local badge SVG file",
+        )
+
+        # 22. Backward compatibility: legacy repo without banner/badges passes when flags omitted
+        make_valid(p)
+        (p / ".agents/contract.toml").write_text("[repo]\ntier = 2\n[docs]\nagents_max_lines = 40\n", encoding="utf-8")
+        if run_check(p).returncode != 0:
+            failures.append("legacy contract without require_readme_banner/badges failed unexpectedly")
+
+    payload = {"ok": len(failures) == 0, "controls": 22, "failures": failures}
     if JSON_MODE:
         print(json.dumps(payload))
     elif failures:
@@ -804,7 +1173,7 @@ def run_self_test() -> int:
             print(f"check-docs: self-test error: {f}", file=sys.stderr)
         return 1
     else:
-        print("check-docs: self-test ok (valid + 12 negative/fork controls)")
+        print("check-docs: self-test ok (valid + 21 negative/fork/visual controls)")
     return 0 if not failures else 1
 
 

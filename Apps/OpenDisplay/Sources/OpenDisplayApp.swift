@@ -1,5 +1,8 @@
 #if os(macOS)
 import AppKit
+import Darwin
+import DisplayDomain
+import os
 import SwiftUI
 
 /// Menu-bar-first entry point (PRD UX-001). `LSUIElement` keeps it out of the Dock. The menu bar AND
@@ -12,6 +15,10 @@ import SwiftUI
 struct OpenDisplayApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
+    /// Held for the entire process lifetime so the OS kernel enforces single-instance exclusion
+    /// (auto-released by the kernel on exit or crash/SIGKILL).
+    private nonisolated(unsafe) static var instanceLock: SingleInstanceLock?
+
     init() {
         Self.enforceSingleInstance()
     }
@@ -20,24 +27,108 @@ struct OpenDisplayApp: App {
         Settings { SettingsSceneRedirect() }
     }
 
+    /// Reads the kernel process start timestamp (`proc_pidinfo(PROC_PIDTBSDINFO)`) so single-instance
+    /// sibling comparison remains accurate even when `NSRunningApplication.launchDate` is `nil`
+    /// (processes launched outside Launch Services, e.g. CLI/Homebrew/debug runs).
+    private static func kernelStartDate(for pid: Int32) -> Date? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+              info.pbi_start_tvsec > 0
+        else {
+            return nil
+        }
+        let seconds = TimeInterval(info.pbi_start_tvsec) + (TimeInterval(info.pbi_start_tvusec) / 1_000_000.0)
+        return Date(timeIntervalSince1970: seconds)
+    }
+
+    private static func lockFileURL(for bundleID: String) -> URL? {
+        guard let appSupport = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask
+        ).first else {
+            return nil
+        }
+        let sanitized = bundleID.replacingOccurrences(of: "/", with: "_")
+        return appSupport
+            .appendingPathComponent("OpenDisplay", isDirectory: true)
+            .appendingPathComponent("\(sanitized).lock")
+    }
+
     /// Refuses to run alongside another OpenDisplay instance — any copy: a Debug build, the
     /// installed release, a second bundle on disk. Two instances fight over everything this app
     /// manages exactly once per system: the per-display gamma slot, the DDC/I2C bus, the settings
     /// file, the Carbon hotkeys, and the menu-bar item. LaunchServices only prevents re-launching
-    /// the *same* bundle, so distinct copies need this runtime guard. The oldest instance (lowest
-    /// pid) wins; a newcomer exits here in `App.init`, before the delegate — and therefore
-    /// `AppModel` and all its side effects — exists. Deterministic under a simultaneous
-    /// multi-launch: every instance that can see an older sibling bows out.
+    /// the *same* bundle, so distinct copies need this runtime guard.
+    ///
+    /// Primary guard: acquire a process-lifetime nonblocking `flock(LOCK_EX | LOCK_NB)` keyed by
+    /// bundle ID — deterministic across sequential launches, PID wraparound (~99998), and missing
+    /// `launchDate`. Compatibility fallback: when the lock is acquired, yield to any already-launched
+    /// (`isFinishedLaunching == true`) non-self sibling so upgrades still detect an older pre-lock release.
     private static func enforceSingleInstance() {
         #if DEBUG
         // Escape hatch for cross-process test harnesses that intentionally run two copies.
         if ProcessInfo.processInfo.environment["OPENDISPLAY_ALLOW_MULTIPLE"] != nil { return }
         #endif
         guard let bundleID = Bundle.main.bundleIdentifier else { return }
-        let mine = ProcessInfo.processInfo.processIdentifier
-        let hasOlderSibling = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-            .contains { !$0.isTerminated && $0.processIdentifier != mine && $0.processIdentifier < mine }
-        guard hasOlderSibling else { return }
+
+        let mine = NSRunningApplication.current
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let current = RunningInstanceInfo(
+            processIdentifier: myPID,
+            launchDate: mine.launchDate ?? kernelStartDate(for: myPID),
+            isTerminated: mine.isTerminated,
+            isFinishedLaunching: mine.isFinishedLaunching,
+            bundlePath: Bundle.main.bundleURL.standardizedFileURL.path
+        )
+        let outcome = SingleInstanceCoordinator.arbitrate(
+            lockURL: lockFileURL(for: bundleID),
+            current: current,
+            siblingsProvider: {
+                NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).map {
+                    RunningInstanceInfo(
+                        processIdentifier: $0.processIdentifier,
+                        launchDate: $0.launchDate ?? kernelStartDate(for: $0.processIdentifier),
+                        isTerminated: $0.isTerminated,
+                        isFinishedLaunching: $0.isFinishedLaunching,
+                        bundlePath: $0.bundleURL?.standardizedFileURL.path
+                    )
+                }
+            }
+        )
+
+        switch outcome {
+        case let .proceed(lock, degradedReason):
+            if let degradedReason {
+                let logger = Logger(subsystem: bundleID, category: "lifecycle")
+                logger.warning("Single-instance lock unavailable (\(degradedReason, privacy: .public)); fell back to sibling arbitration.")
+            }
+            Self.instanceLock = lock
+        case let .yield(olderPID, bundlePathDiffers, degradedReason):
+            if let degradedReason {
+                let logger = Logger(subsystem: bundleID, category: "lifecycle")
+                logger.warning("Single-instance lock unavailable (\(degradedReason, privacy: .public)); yielding via sibling arbitration.")
+            }
+            yieldToIncumbent(
+                bundleID: bundleID,
+                currentPID: current.processIdentifier,
+                olderPID: olderPID,
+                bundlePathDiffers: bundlePathDiffers
+            )
+        }
+    }
+
+    private static func yieldToIncumbent(
+        bundleID: String,
+        currentPID: Int32,
+        olderPID: Int32?,
+        bundlePathDiffers: Bool
+    ) -> Never {
+        if bundlePathDiffers {
+            let logger = Logger(subsystem: bundleID, category: "lifecycle")
+            logger.notice(
+                "Yielding launch (pid \(currentPID)) to older OpenDisplay instance (pid \(olderPID ?? -1)) from a different bundle path; quit the older instance to switch copies."
+            )
+        }
         // Don't vanish without a trace: have the instance that's already running open its Settings
         // window, so launching a second copy still puts something on screen.
         DistributedNotificationCenter.default().postNotificationName(
